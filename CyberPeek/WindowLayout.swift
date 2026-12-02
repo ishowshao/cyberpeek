@@ -124,7 +124,7 @@ extension Workbench {
             // Keep the disconnected screen's normal geometry and presentation intact.
             if frameBeforeFullScreen != nil || window.styleMask.contains(.fullScreen) {
                 applyAfterFullScreenExit = true
-                if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+                if window.styleMask.contains(.fullScreen), !exitingFullScreen { window.toggleFullScreen(nil) }
             } else {
                 applyNormalFrame(on: display)
             }
@@ -164,7 +164,7 @@ extension Workbench {
                 self.applyNormalFrame(on: display)
             }
             let final = self.window.screen.flatMap(WindowDisplay.init)?.id ?? "none"
-            windowLog.notice("Presented screen=\(presented ?? "none", privacy: .public) final=\(final, privacy: .public) frame=\(NSStringFromRect(self.window.frame), privacy: .public)")
+            windowLog.notice("Presented screen=\(presented ?? "none", privacy: .public) final=\(final, privacy: .public) activeSpace=\(self.window.isOnActiveSpace) frame=\(NSStringFromRect(self.window.frame), privacy: .public)")
         }
     }
 
@@ -189,13 +189,23 @@ extension Workbench {
         frameBeforeFullScreen = window.frameDescriptor
     }
 
+    func windowWillExitFullScreen(_ notification: Notification) { exitingFullScreen = true }
+
     func windowDidExitFullScreen(_ notification: Notification) {
+        exitingFullScreen = false
         frameBeforeFullScreen = nil
         if applyAfterFullScreenExit, let screen = window.screen, let display = WindowDisplay(screen) {
             applyNormalFrame(on: display)
         }
         applyAfterFullScreenExit = false
         captureWindowLayout()
+        completeFullScreenExitForQuit()
+    }
+
+    func completeFullScreenExitForQuit() {
+        let done = onLeavingFullScreenForQuit
+        onLeavingFullScreenForQuit = nil
+        done?()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -205,6 +215,9 @@ extension Workbench {
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
-        applyAfterFullScreenExit = false
+        // A disconnect can already be taking the window out of its Space.
+        // Retain the fallback geometry until AppKit delivers the successful exit.
+        exitingFullScreen = false
+        completeFullScreenExitForQuit()
     }
 }

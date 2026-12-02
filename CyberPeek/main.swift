@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let lastWindowFrameKey = "lastWindowFrame"
     private let lastSidebarWidthKey = "lastSidebarWidth"
     private var quitting = false
+    private var waitingForFullScreenExit = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
@@ -157,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows.forEach { $0.logSavedWindowPlacement() }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitting { return waitingForFullScreenExit ? .terminateLater : .terminateNow }
         // Restore the frontmost workspace last. Save prompts can change the key window.
         let front = activeWorkbench
         let windows = workbenches.filter { $0 !== front } + [front].compactMap { $0 }
@@ -166,8 +168,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         saveSession(windows)
         quitting = true
-        return .terminateNow
+        guard windows.contains(where: { $0.window.styleMask.contains(.fullScreen) }) else { return .terminateNow }
+        // Complete the native Space transition before the process exits. Otherwise
+        // disconnecting and reconnecting the display can reopen an empty fullscreen Space.
+        waitingForFullScreenExit = true
+        DispatchQueue.main.async {
+            Self.leaveFullScreenForQuit(windows[...]) {
+                self.waitingForFullScreenExit = false
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
     }
+
+    static func leaveFullScreenForQuit(_ remaining: ArraySlice<Workbench>, completion: @escaping () -> Void) {
+        guard let index = remaining.firstIndex(where: { $0.window.styleMask.contains(.fullScreen) }) else {
+            completion()
+            return
+        }
+        let bench = remaining[index]
+        // AppKit may drop a transition callback if the screen disappears during Quit.
+        let timeout = DispatchWorkItem { [weak bench] in bench?.completeFullScreenExitForQuit() }
+        bench.onLeavingFullScreenForQuit = {
+            timeout.cancel()
+            let rest = remaining.suffix(from: remaining.index(after: index))
+            DispatchQueue.main.async { leaveFullScreenForQuit(rest, completion: completion) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
+        if !bench.exitingFullScreen { bench.window.toggleFullScreen(nil) }
+    }
+
     @objc func newWindow() { focus(makeWorkbench()) }
     @objc func closeWindow() { activeWorkbench?.window.performClose(nil) }
     @objc func folder() { activeWorkbench?.chooseFolder() }

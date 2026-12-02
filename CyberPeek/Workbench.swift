@@ -15,7 +15,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     let window: NSWindow
     var windowLayout = WindowLayout()
     var applyingWindowLayout = false, layoutCaptureScheduled = false
-    var verifyingStartupPlacement = false, applyAfterFullScreenExit = false
+    var verifyingStartupPlacement = false
+    var exitingFullScreen = false, applyAfterFullScreenExit = false
     var frameBeforeFullScreen: String?
     var savedWindowFrame: String { frameBeforeFullScreen ?? window.frameDescriptor }
     let side = Sidebar(), quick = QuickOpen()
@@ -48,6 +49,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     var root: URL?, documents = [DocumentTab](), activeDocument: DocumentTab?
     var onOpenFolder: ((URL) -> Void)?
     var onClose: ((Workbench) -> Void)?
+    var onLeavingFullScreenForQuit: (() -> Void)?
     var current: Editor? { activeDocument as? Editor }
     var monitor: WorkspaceMonitor?, eventTask: DispatchWorkItem?
     private var gitJob: ShellJob?
@@ -544,6 +546,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         if quick.isVisible { quick.dismiss() }
+        completeFullScreenExitForQuit()
         onClose?(self)
         cancelWorkspaceJobs()
         root = nil

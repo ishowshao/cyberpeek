@@ -101,6 +101,38 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertFalse(bench.window.styleMask.contains(.fullScreen))
     }
 
+    @MainActor func testQuitCompletesNativeExitAndPreservesOrdinaryGeometry() async throws {
+        let bench = Workbench()
+        bench.window.makeKeyAndOrderFront(nil)
+        defer { bench.window.orderOut(nil) }
+        let normal = bench.window.frame
+        let entered = expectation(forNotification: NSWindow.didEnterFullScreenNotification, object: bench.window)
+        bench.window.toggleFullScreen(nil)
+        await fulfillment(of: [entered], timeout: 6)
+        XCTAssertTrue(bench.window.styleMask.contains(.fullScreen))
+        let ready = expectation(description: "Quit can finish")
+        AppDelegate.leaveFullScreenForQuit([bench][...]) { ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 5)
+        XCTAssertFalse(bench.window.styleMask.contains(.fullScreen))
+        XCTAssertEqual(bench.window.frame, normal)
+    }
+
+    @MainActor func testUnplugDuringNativeExitKeepsFallbackFrameUntilAppKitFinishes() throws {
+        let bench = Workbench()
+        let display = try XCTUnwrap(WindowDisplay(try XCTUnwrap(bench.window.screen)))
+        let small = CGRect(x: display.visibleFrame.minX + 50, y: display.visibleFrame.minY + 60, width: 900, height: 600)
+        bench.window.setFrame(small, display: false)
+        bench.captureWindowLayout()
+        bench.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+        bench.window.setFrame(display.visibleFrame, display: false)
+        bench.applyAfterFullScreenExit = true
+        bench.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification))
+        bench.windowDidFailToExitFullScreen(bench.window)
+        bench.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
+        XCTAssertEqual(bench.window.frame, small)
+        XCTAssertEqual(bench.windowLayout.displays[display.id]?.frame(on: display), small)
+    }
+
     func testWindowStaysOnSameDisplayAfterRearrangementAndFitsAfterScaling() {
         let position = DisplayWindowLayout(frame: CGRect(x: -3070, y: 850, width: 1400, height: 980),
                                           display: wide, sidebarWidth: 350)

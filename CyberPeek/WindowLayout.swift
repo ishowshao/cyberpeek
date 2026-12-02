@@ -1,4 +1,7 @@
 import AppKit
+import OSLog
+
+private let windowLog = Logger(subsystem: "com.hyoldman.cyberpeek", category: "WindowPlacement")
 
 struct WindowDisplay {
     let id: String
@@ -14,6 +17,21 @@ struct WindowDisplay {
               let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
         self.init(id: CFUUIDCreateString(nil, uuid) as String, visibleFrame: screen.visibleFrame)
     }
+
+    static func containing(_ frame: CGRect, in connected: [Self], reportedID: String?) -> Self? {
+        var best = connected.first { $0.id == reportedID }
+        var largest: CGFloat = 0
+        for display in connected {
+            let overlap = display.visibleFrame.intersection(frame)
+            guard !overlap.isNull else { continue }
+            let area = overlap.width * overlap.height
+            if area > largest || (area == largest && display.id == reportedID) {
+                best = display
+                largest = area
+            }
+        }
+        return best
+    }
 }
 
 struct DisplayWindowLayout: Codable {
@@ -21,13 +39,11 @@ struct DisplayWindowLayout: Codable {
     var topLeft: CGPoint
     var size: CGSize
     var sidebarWidth: CGFloat
-    var fullScreen: Bool
 
-    init(frame: CGRect, display: WindowDisplay, sidebarWidth: CGFloat, fullScreen: Bool = false) {
+    init(frame: CGRect, display: WindowDisplay, sidebarWidth: CGFloat) {
         topLeft = CGPoint(x: frame.minX - display.visibleFrame.minX, y: display.visibleFrame.maxY - frame.maxY)
         size = frame.size
         self.sidebarWidth = sidebarWidth
-        self.fullScreen = fullScreen
     }
 
     func frame(on display: WindowDisplay) -> CGRect {
@@ -49,6 +65,12 @@ struct WindowLayout: Codable {
             ?? connected.first { $0.id == lastDisplay }
             ?? connected.first { displays[$0.id] != nil }
             ?? connected.first
+    }
+
+    func destinationScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        guard let target = destination(in: screens.compactMap(WindowDisplay.init)) else { return nil }
+        return screens.first { WindowDisplay($0)?.id == target.id }
     }
 
     // Moving between connected screens is a new choice. A system move off a
@@ -90,31 +112,26 @@ extension Workbench {
     }
 
     func captureWindowLayout() {
-        guard !applyingWindowLayout, let screen = window.screen, let display = WindowDisplay(screen) else { return }
+        guard !applyingWindowLayout, !verifyingStartupPlacement else { return }
         let connected = NSScreen.screens.compactMap(WindowDisplay.init)
-        guard connected.contains(where: { $0.id == display.id }) else { return }
+        let reported = window.screen.flatMap(WindowDisplay.init)
+        guard let display = WindowDisplay.containing(window.frame, in: connected, reportedID: reported?.id) else { return }
         let lostScreen = windowLayout.lastDisplay.map { previous in
             previous != display.id && !connected.contains { $0.id == previous }
         } ?? false
         windowLayout.arrive(on: display.id, connected: connected)
         if lostScreen {
             // Keep the disconnected screen's normal geometry and presentation intact.
-            applyAfterFullScreenExit = window.styleMask.contains(.fullScreen) || fullScreenTransition
-            requestPlacement(on: display)
-            if window.isVisible { reconcileFullScreen() }
+            if frameBeforeFullScreen != nil || window.styleMask.contains(.fullScreen) {
+                applyAfterFullScreenExit = true
+                if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            } else {
+                applyNormalFrame(on: display)
+            }
             return
         }
-        if fullScreenTransition || requestsFullScreen || window.styleMask.contains(.fullScreen) {
-            var placement = windowLayout.placement(on: display, defaultSize: Self.defaultWindowSize)
-            if window.styleMask.contains(.fullScreen), !fullScreenTransition {
-                placement.sidebarWidth = sidebarWidth
-            }
-            placement.fullScreen = requestsFullScreen
-            windowLayout.displays[display.id] = placement
-        } else {
-            windowLayout.displays[display.id] = DisplayWindowLayout(frame: window.frame, display: display,
-                                                                    sidebarWidth: sidebarWidth)
-        }
+        guard frameBeforeFullScreen == nil, !window.styleMask.contains(.fullScreen) else { return }
+        windowLayout.displays[display.id] = DisplayWindowLayout(frame: window.frame, display: display, sidebarWidth: sidebarWidth)
     }
 
     func restoreWindowLayout(_ saved: WindowLayout?) -> Bool {
@@ -122,13 +139,37 @@ extension Workbench {
             return false
         }
         windowLayout = layout
-        requestPlacement(on: display)
+        windowLog.notice("Restore preferred=\(layout.preferredDisplay ?? "none", privacy: .public) selected=\(display.id, privacy: .public)")
+        applyNormalFrame(on: display)
         return true
     }
 
-    private func requestPlacement(on display: WindowDisplay) {
-        requestsFullScreen = windowLayout.displays[display.id]?.fullScreen ?? false
-        if !window.styleMask.contains(.fullScreen), !fullScreenTransition { applyNormalFrame(on: display) }
+    func showRestoredWindow() {
+        guard let target = windowLayout.lastDisplay else {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        // Ordering and activation can reposition a newly visible window. Do not
+        // record that intermediate screen as a user move or lose the intended frame.
+        verifyingStartupPlacement = true
+        window.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.verifyingStartupPlacement = false }
+            guard self.window.isVisible, !self.window.inLiveResize, self.frameBeforeFullScreen == nil,
+                  let display = NSScreen.screens.compactMap(WindowDisplay.init).first(where: { $0.id == target }) else { return }
+            let expected = self.windowLayout.placement(on: display, defaultSize: Self.defaultWindowSize).frame(on: display)
+            let presented = self.window.screen.flatMap(WindowDisplay.init)?.id
+            if presented != target || self.window.frame != expected {
+                self.applyNormalFrame(on: display)
+            }
+            let final = self.window.screen.flatMap(WindowDisplay.init)?.id ?? "none"
+            windowLog.notice("Presented screen=\(presented ?? "none", privacy: .public) final=\(final, privacy: .public) frame=\(NSStringFromRect(self.window.frame), privacy: .public)")
+        }
+    }
+
+    func logSavedWindowPlacement() {
+        windowLog.notice("Save preferred=\(self.windowLayout.preferredDisplay ?? "none", privacy: .public) current=\(self.windowLayout.lastDisplay ?? "none", privacy: .public) frame=\(NSStringFromRect(self.window.frame), privacy: .public)")
     }
 
     private func applyNormalFrame(on display: WindowDisplay) {
@@ -139,66 +180,31 @@ extension Workbench {
         applyingWindowLayout = false
     }
 
-    func reconcileFullScreen() {
-        guard !fullScreenTransition else { return }
-        if window.styleMask.contains(.fullScreen) == requestsFullScreen {
-            finishFullScreenRestore()
-        } else {
-            window.toggleFullScreen(nil)
-        }
-    }
-
-    func finishFullScreenRestore() {
-        let done = onFullScreenRestored
-        onFullScreenRestored = nil
-        done?()
-    }
-
     func windowDidMove(_ notification: Notification) { scheduleLayoutCapture() }
     func windowDidResize(_ notification: Notification) { scheduleLayoutCapture() }
     func windowDidChangeScreen(_ notification: Notification) { scheduleLayoutCapture() }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
-        if !requestsFullScreen { captureWindowLayout() }
-        frameBeforeFullScreen = window.frameDescriptor
-        requestsFullScreen = true
-        fullScreenTransition = true
-    }
-
-    func windowDidEnterFullScreen(_ notification: Notification) {
-        fullScreenTransition = false
         captureWindowLayout()
-        reconcileFullScreen()
-    }
-
-    func windowWillExitFullScreen(_ notification: Notification) {
-        requestsFullScreen = false
-        fullScreenTransition = true
+        frameBeforeFullScreen = window.frameDescriptor
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        fullScreenTransition = false
         frameBeforeFullScreen = nil
         if applyAfterFullScreenExit, let screen = window.screen, let display = WindowDisplay(screen) {
-            applyAfterFullScreenExit = false
             applyNormalFrame(on: display)
         }
+        applyAfterFullScreenExit = false
         captureWindowLayout()
-        reconcileFullScreen()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        fullScreenTransition = false
-        requestsFullScreen = false
         frameBeforeFullScreen = nil
+        applyAfterFullScreenExit = false
         captureWindowLayout()
-        finishFullScreenRestore()
     }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
-        fullScreenTransition = false
-        requestsFullScreen = true
         applyAfterFullScreenExit = false
-        finishFullScreenRestore()
     }
 }

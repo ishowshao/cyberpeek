@@ -12,11 +12,10 @@ private final class WorkbenchWindow: NSWindow {
 
 final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     static let defaultWindowSize = CGSize(width: 1180, height: 748)
-    let window: NSWindow = WorkbenchWindow(contentRect: NSRect(origin: .zero, size: Workbench.defaultWindowSize), styleMask:[.titled,.closable,.miniaturizable,.resizable], backing:.buffered,defer:false)
+    let window: NSWindow
     var windowLayout = WindowLayout()
     var applyingWindowLayout = false, layoutCaptureScheduled = false
-    var requestsFullScreen = false, fullScreenTransition = false, applyAfterFullScreenExit = false
-    var onFullScreenRestored: (() -> Void)?
+    var verifyingStartupPlacement = false, applyAfterFullScreenExit = false
     var frameBeforeFullScreen: String?
     var savedWindowFrame: String { frameBeforeFullScreen ?? window.frameDescriptor }
     let side = Sidebar(), quick = QuickOpen()
@@ -82,9 +81,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     var targets: [String:Target] = [:], back = [Location](), forward = [Location]()
     var welcome: NSView!
     let moveToTrash: (URL) throws -> Void
-    init(pathPasteboard: NSPasteboard = .general, wordWrapSettings: WordWrapSettings = .shared, moveToTrash: @escaping (URL) throws -> Void = {
+    init(screen: NSScreen? = nil, pathPasteboard: NSPasteboard = .general, wordWrapSettings: WordWrapSettings = .shared, moveToTrash: @escaping (URL) throws -> Void = {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }) {
+        let contentRect = NSRect(origin: .zero, size: Self.defaultWindowSize)
+        window = WorkbenchWindow(contentRect: contentRect, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                 backing: .buffered, defer: false, screen: screen)
+        // The workspace session owns restoration, including which display to use.
+        window.isRestorable = false
         self.pathPasteboard = pathPasteboard
         self.wordWrapSettings = wordWrapSettings
         self.moveToTrash = moveToTrash
@@ -115,7 +119,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
             self.open(.file(root.appendingPathComponent(path)),line:line,pin:true)
         }
         selectSection(.files); show(nil)
-        window.center()
+        if screen == nil { window.center() }
     }
     private func setupToolbar() {
         projectButton = ActionButton("  打开文件夹",icon:"magnifyingglass",tip:"快速打开文件  ⌘P",size:12) { [weak self] in self?.quickOpen() }
@@ -540,7 +544,6 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         if quick.isVisible { quick.dismiss() }
-        finishFullScreenRestore()
         onClose?(self)
         cancelWorkspaceJobs()
         root = nil

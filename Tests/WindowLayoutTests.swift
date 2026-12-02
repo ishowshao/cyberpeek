@@ -7,15 +7,14 @@ final class WindowLayoutTests: XCTestCase {
     let wide = WindowDisplay(id: "wide", visibleFrame: CGRect(x: -3200, y: 200, width: 3200, height: 1720))
     let portrait = WindowDisplay(id: "portrait", visibleFrame: CGRect(x: 1440, y: -480, width: 1080, height: 1880))
 
-    func testUnplugResizeQuitReconnectPreservesPreferredFullScreenAndNormalFrame() throws {
+    func testUnplugResizeQuitReconnectPreservesPreferredDisplayAndNormalFrame() throws {
         let connected = [builtIn, wide, portrait]
         var layout = WindowLayout()
         layout.arrive(on: wide.id, connected: connected)
         let large = CGRect(x: -3120, y: 260, width: 2800, height: 1590)
-        layout.displays[wide.id] = DisplayWindowLayout(frame: large, display: wide, sidebarWidth: 416, fullScreen: true)
+        layout.displays[wide.id] = DisplayWindowLayout(frame: large, display: wide, sidebarWidth: 416)
         XCTAssertEqual(layout.destination(in: [builtIn])?.id, builtIn.id)
         let firstUse = layout.placement(on: builtIn, defaultSize: CGSize(width: 1600, height: 1000))
-        XCTAssertFalse(firstUse.fullScreen)
         XCTAssertTrue(builtIn.visibleFrame.contains(firstUse.frame(on: builtIn)))
         layout.arrive(on: builtIn.id, connected: [builtIn])
         let small = CGRect(x: 80, y: 100, width: 900, height: 600)
@@ -27,7 +26,6 @@ final class WindowLayoutTests: XCTestCase {
         let restored = try XCTUnwrap(saved.displays[target.id])
         XCTAssertEqual(restored.frame(on: target), large)
         XCTAssertEqual(restored.sidebarWidth, 416)
-        XCTAssertTrue(restored.fullScreen)
         XCTAssertEqual(saved.displays[builtIn.id]?.frame(on: builtIn), small)
 
         XCTAssertEqual(layout.selectForRestore(in: connected)?.id, wide.id)
@@ -46,20 +44,19 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertEqual(layout.selectForRestore(in: [builtIn, portrait, wide])?.id, wide.id)
     }
 
-    @MainActor func testWorkspaceQuitOnFallbackScreenKeepsOfflineFullScreenLayout() throws {
+    @MainActor func testWorkspaceQuitOnFallbackScreenKeepsOfflineLayout() throws {
         let bench = Workbench()
         bench.root = try makeTestWorkspace()
         let screen = try XCTUnwrap(bench.window.screen ?? NSScreen.main)
         let local = try XCTUnwrap(WindowDisplay(screen))
         let big = DisplayWindowLayout(frame: wide.visibleFrame.insetBy(dx: 40, dy: 60), display: wide,
-                                      sidebarWidth: 420, fullScreen: true)
+                                      sidebarWidth: 420)
         var layout = WindowLayout()
         layout.arrive(on: wide.id, connected: [wide, local])
         layout.displays[wide.id] = big
         var session = try XCTUnwrap(bench.session)
         session.windowLayout = layout
         bench.restoreSession(session)
-        XCTAssertFalse(bench.requestsFullScreen)
         XCTAssertTrue(local.visibleFrame.contains(bench.window.frame))
         let small = CGRect(x: local.visibleFrame.minX + 20, y: local.visibleFrame.minY + 40, width: 844, height: 520)
         bench.window.setFrame(small, display: false)
@@ -68,7 +65,40 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertEqual(saved.preferredDisplay, wide.id)
         XCTAssertEqual(saved.displays[local.id]?.frame(on: local), small)
         XCTAssertEqual(saved.displays[wide.id]?.frame(on: wide), big.frame(on: wide))
-        XCTAssertEqual(saved.displays[wide.id]?.fullScreen, true)
+    }
+
+    func testExpandedWindowOnEitherUpperDisplayWinsOverStaleReportedScreen() {
+        let left = WindowDisplay(id: "left", visibleFrame: CGRect(x: -1760, y: 900, width: 2560, height: 1410))
+        let right = WindowDisplay(id: "right", visibleFrame: CGRect(x: 800, y: 900, width: 2560, height: 1410))
+        let screens = [builtIn, left, right]
+        for target in [left, right] {
+            XCTAssertEqual(WindowDisplay.containing(target.visibleFrame, in: screens, reportedID: builtIn.id)?.id, target.id)
+        }
+        XCTAssertEqual(WindowDisplay.containing(left.visibleFrame, in: [builtIn], reportedID: builtIn.id)?.id, builtIn.id)
+    }
+
+    @MainActor func testFirstPresentationKeepsSavedGeometryAndIgnoresLegacyFullscreenFlag() async throws {
+        let bench = Workbench()
+        defer { bench.window.orderOut(nil) }
+        let target = try XCTUnwrap(WindowDisplay(try XCTUnwrap(NSScreen.main)))
+        let intended = target.visibleFrame.insetBy(dx: 75, dy: 70)
+        var layout = WindowLayout()
+        layout.arrive(on: target.id, connected: [target])
+        layout.displays[target.id] = DisplayWindowLayout(frame: intended, display: target, sidebarWidth: 290)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(layout)) as? [String: Any])
+        var entries = try XCTUnwrap(json["displays"] as? [String: [String: Any]])
+        entries[target.id]?["fullScreen"] = true // v0.1.10
+        json["displays"] = entries
+        let legacy = try JSONDecoder().decode(WindowLayout.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(bench.restoreWindowLayout(legacy))
+        bench.showRestoredWindow()
+        // A system move while ordering the window must not become its saved placement.
+        bench.window.setFrame(intended.insetBy(dx: 45, dy: 35), display: false)
+        bench.captureWindowLayout()
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(bench.window.frame, intended)
+        XCTAssertEqual(bench.windowLayout.displays[target.id]?.frame(on: target), intended)
+        XCTAssertFalse(bench.window.styleMask.contains(.fullScreen))
     }
 
     func testWindowStaysOnSameDisplayAfterRearrangementAndFitsAfterScaling() {

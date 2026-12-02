@@ -31,33 +31,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let environment = ProcessInfo.processInfo.environment
         rememberFolders = environment["CYBERPEEK_TEST_WORKSPACE"] == nil
             && environment["XCTestConfigurationFilePath"] == nil && environment["XCTestBundlePath"] == nil
-        let initial = makeWorkbench()
-        var restored = [Workbench]()
         let defaults = UserDefaults.standard
         let saved = rememberFolders ? defaults.data(forKey: sessionKey).flatMap { try? JSONDecoder().decode([WorkspaceSession].self, from: $0) } : nil
         for session in saved ?? [] where session.folder.isFileURL &&
             (try? session.folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let bench = workbenches.first(where: { $0.root == nil }) ?? makeWorkbench()
+            let bench = makeWorkbench(restoring: session.windowLayout, inheritFromActive: false)
             bench.openFolder(session.folder, remember: false)
             bench.restoreSession(session)
-            bench.window.makeKeyAndOrderFront(nil)
-            restored.append(bench)
+            bench.showRestoredWindow()
         }
-        if restored.isEmpty {
-            if rememberFolders {
-                if let data = defaults.data(forKey: lastWindowLayoutKey),
-                   let layout = try? JSONDecoder().decode(WindowLayout.self, from: data),
-                   initial.restoreWindowLayout(layout) {
-                    restored.append(initial)
-                } else {
-                    if let frame = defaults.string(forKey: lastWindowFrameKey) { initial.window.setFrame(from: frame) }
-                    if let width = defaults.object(forKey: lastSidebarWidthKey) as? NSNumber { initial.setSidebarWidth(CGFloat(width.doubleValue)) }
-                }
+        let initial: Workbench
+        if let first = workbenches.first {
+            initial = first
+        } else {
+            let layout = rememberFolders ? defaults.data(forKey: lastWindowLayoutKey).flatMap { try? JSONDecoder().decode(WindowLayout.self, from: $0) } : nil
+            initial = makeWorkbench(restoring: layout, inheritFromActive: false)
+            if rememberFolders, !initial.restoreWindowLayout(layout) {
+                if let frame = defaults.string(forKey: lastWindowFrameKey) { initial.window.setFrame(from: frame) }
+                if let width = defaults.object(forKey: lastSidebarWidthKey) as? NSNumber { initial.setSidebarWidth(CGFloat(width.doubleValue)) }
             }
-            initial.window.makeKeyAndOrderFront(nil)
+            initial.showRestoredWindow()
         }
         app.activate(ignoringOtherApps:true)
-        restoreFullScreen(restored[...])
         if let fixture = environment["CYBERPEEK_TEST_WORKSPACE"] {
             initial.openFolder(URL(fileURLWithPath: fixture), remember: false)
             return
@@ -71,19 +66,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             initial.openFolder(URL(fileURLWithPath:last), remember: false)
         }
     }
-    // AppKit creates a Space asynchronously. Start the next transition only
-    // after the previous window has completed or declined its request.
-    private func restoreFullScreen(_ remaining: ArraySlice<Workbench>) {
-        guard let index = remaining.firstIndex(where: { $0.requestsFullScreen }) else { return }
-        let bench = remaining[index]
-        DispatchQueue.main.async {
-            let rest = remaining.suffix(from: remaining.index(after: index))
-            guard self.workbenches.contains(where: { $0 === bench }) else { self.restoreFullScreen(rest); return }
-            bench.onFullScreenRestored = { self.restoreFullScreen(rest) }
-            bench.reconcileFullScreen()
-        }
-    }
-
     static func fileArguments(_ arguments: ArraySlice<String>) -> [URL] {
         var urls: [URL] = [], options = true, skipValue = false
         for argument in arguments {
@@ -101,9 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         if launched { open(urls) } else { pending.append(contentsOf: urls) }
     }
-    private func makeWorkbench() -> Workbench {
-        let bench = Workbench()
-        if let current = activeWorkbench {
+    private func makeWorkbench(restoring layout: WindowLayout? = nil, inheritFromActive: Bool = true) -> Workbench {
+        let current = inheritFromActive ? activeWorkbench : nil
+        let bench = Workbench(screen: layout?.destinationScreen() ?? current?.window.screen)
+        if let current {
             current.captureWindowLayout()
             if let screen = current.window.screen, let display = WindowDisplay(screen),
                let placement = current.windowLayout.displays[display.id] {
@@ -171,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(last.savedWindowFrame, forKey: lastWindowFrameKey)
         defaults.set(Double(last.sidebarWidth), forKey: lastSidebarWidthKey)
         if let data = try? JSONEncoder().encode(windows.compactMap(\.session)) { defaults.set(data, forKey: sessionKey) }
+        windows.forEach { $0.logSavedWindowPlacement() }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Restore the frontmost workspace last. Save prompts can change the key window.

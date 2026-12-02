@@ -19,39 +19,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launched = false
     private var rememberFolders = true
     private let sessionKey = "workspaceSession.v1"
+    private let lastWindowFrameKey = "lastWindowFrame"
+    private let lastSidebarWidthKey = "lastSidebarWidth"
     private var quitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
         installMenu()
         launched = true
-        let initial = makeWorkbench()
-        initial.window.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps:true)
         let environment = ProcessInfo.processInfo.environment
+        rememberFolders = environment["CYBERPEEK_TEST_WORKSPACE"] == nil
+            && environment["XCTestConfigurationFilePath"] == nil && environment["XCTestBundlePath"] == nil
+        let initial = makeWorkbench()
+        let defaults = UserDefaults.standard
+        let saved = rememberFolders ? defaults.data(forKey: sessionKey).flatMap { try? JSONDecoder().decode([WorkspaceSession].self, from: $0) } : nil
+        for session in saved ?? [] where session.folder.isFileURL &&
+            (try? session.folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            let bench = workbenches.first(where: { $0.root == nil }) ?? makeWorkbench()
+            bench.openFolder(session.folder, remember: false)
+            bench.restoreSession(session)
+            bench.window.makeKeyAndOrderFront(nil)
+        }
+        if !initial.window.isVisible { initial.window.makeKeyAndOrderFront(nil) }
+        app.activate(ignoringOtherApps:true)
         if let fixture = environment["CYBERPEEK_TEST_WORKSPACE"] {
-            rememberFolders = false
             initial.openFolder(URL(fileURLWithPath: fixture), remember: false)
             return
         }
         // A test runner without the scheme's fixture starts with an empty window.
-        if environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil {
-            rememberFolders = false
-            return
-        }
+        guard rememberFolders else { return }
         let urls = pending.isEmpty ? Self.fileArguments(CommandLine.arguments.dropFirst()) : pending
         pending.removeAll()
-        let defaults = UserDefaults.standard
-        let saved = defaults.data(forKey: sessionKey).flatMap { try? JSONDecoder().decode([WorkspaceSession].self, from: $0) }
-        if let saved {
-            for session in saved where session.folder.isFileURL &&
-                (try? session.folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                let bench = workbenches.first(where: { $0.root == nil }) ?? makeWorkbench()
-                bench.openFolder(session.folder, remember: false)
-                bench.restoreTabs(session)
-                bench.window.makeKeyAndOrderFront(nil)
-            }
-        }
         if !urls.isEmpty { open(urls) }
         else if saved == nil, let last = defaults.string(forKey:"lastFolder"), last != "/" {
             initial.openFolder(URL(fileURLWithPath:last), remember: false)
@@ -76,14 +74,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private func makeWorkbench() -> Workbench {
         let bench = Workbench()
-        if let frame = activeWorkbench?.window.frame {
+        if let current = activeWorkbench {
+            bench.window.setFrame(from: current.savedWindowFrame)
+            let frame = bench.window.frame
             bench.window.cascadeTopLeft(from: NSPoint(x: frame.minX + 22, y: frame.maxY - 22))
+            bench.setSidebarWidth(current.sidebarWidth)
+        } else if rememberFolders {
+            let defaults = UserDefaults.standard
+            if let frame = defaults.string(forKey: lastWindowFrameKey) { bench.window.setFrame(from: frame) }
+            if let width = defaults.object(forKey: lastSidebarWidthKey) as? NSNumber { bench.setSidebarWidth(CGFloat(width.doubleValue)) }
         }
         bench.onOpenFolder = { [weak self, weak bench] url in self?.open([url], from: bench) }
         bench.onClose = { [weak self] owner in
             guard let self else { return }
             // Closing the last window also quits the app.
-            if !self.quitting, self.workbenches.count == 1 { self.saveSession([owner].compactMap(\.session)) }
+            if !self.quitting, self.workbenches.count == 1 { self.saveSession([owner]) }
             self.workbenches.removeAll { $0 === owner }
         }
         workbenches.append(bench)
@@ -127,10 +132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let bench = activeWorkbench, bench.side.git?.repositories.isEmpty == false { bench.refreshGit() }
     }
     func applicationWillTerminate(_ notification: Notification) { workbenches.forEach { $0.cancelWorkspaceJobs() } }
-    private func saveSession(_ windows: [WorkspaceSession]) {
-        if rememberFolders, let data = try? JSONEncoder().encode(windows) {
-            UserDefaults.standard.set(data, forKey: sessionKey)
-        }
+    private func saveSession(_ windows: [Workbench]) {
+        guard rememberFolders, let last = windows.last else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(last.savedWindowFrame, forKey: lastWindowFrameKey)
+        defaults.set(Double(last.sidebarWidth), forKey: lastSidebarWidthKey)
+        if let data = try? JSONEncoder().encode(windows.compactMap(\.session)) { defaults.set(data, forKey: sessionKey) }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Restore the frontmost workspace last. Save prompts can change the key window.
@@ -140,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             focus(bench)
             if !bench.documents.allSatisfy({ bench.confirmClosing($0) }) { return .terminateCancel }
         }
-        if !windows.isEmpty { saveSession(windows.compactMap(\.session)) }
+        saveSession(windows)
         quitting = true
         return .terminateNow
     }
@@ -205,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item(view,"在文件中搜索",#selector(search),"f",[.command,.shift],self)
         item(view,"源代码管理",#selector(git),"g",[.control,.shift],self)
         item(view,"切换侧边栏",#selector(toggleSidebar),"b",.command,self)
+        WordWrapSettings.shared.addMenuItem(to: view)
         EditorFontSettings.shared.addMenuItems(to: view)
         let go = menu("前往"); item(go,"后退",#selector(back),"-",.control,self); item(go,"前进",#selector(forward),"-",[.control,.shift],self)
         let window = menu("窗口"); item(window,"最小化",#selector(NSWindow.performMiniaturize(_:)),"m"); item(window,"缩放",#selector(NSWindow.performZoom(_:)))

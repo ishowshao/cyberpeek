@@ -83,6 +83,17 @@ final class SourceTextView: NSTextView {
     }
 }
 
+private extension NSTextLayoutFragment {
+    // TextKit may append an extra empty row after the document's final newline.
+    var sourceLineHeight: CGFloat {
+        let rows = textLineFragments
+        if rows.count > 1, let last = rows.last, last.characterRange.length == 0 {
+            return layoutFragmentFrame.height - last.typographicBounds.height
+        }
+        return layoutFragmentFrame.height
+    }
+}
+
 private final class EditorLineBackground: NSView, NSViewToolTipOwner {
     private struct Deletion: Equatable {
         let y: CGFloat
@@ -120,19 +131,20 @@ private final class EditorLineBackground: NSView, NSViewToolTipOwner {
             let index = content.offset(from: content.documentRange.location, to: location)
             let line = owner.lineNumber(at: index)
             let number = "\(line)" as NSString
-            let lineHeight = fragment.textLineFragments.first?.typographicBounds.height ?? height
+            let firstRowHeight = fragment.textLineFragments.first?.typographicBounds.height ?? height
+            let bottomY = y + fragment.sourceLineHeight
             if let kind = owner.lineChanges.kind(at: line) {
                 let color = kind == .added ? Palette.green : Palette.blue
                 let top = (y * scale).rounded() / scale
-                let bottom = ((y + lineHeight) * scale).rounded() / scale
+                let bottom = (bottomY * scale).rounded() / scale
                 color.withAlphaComponent(0.13).setFill()
                 NSRect(x: 0, y: top, width: self.bounds.width, height: bottom - top).fill()
                 color.setFill()
                 NSRect(x: 0, y: top, width: 3, height: bottom - top).fill()
             }
-            number.draw(in: NSRect(x: 0, y: y + (lineHeight - height)/2, width: gutterWidth-9, height: height), withAttributes: attrs)
+            number.draw(in: NSRect(x: 0, y: y + (firstRowHeight - height)/2, width: gutterWidth-9, height: height), withAttributes: attrs)
             if let count = owner.lineChanges.deletedAfter[line] {
-                deletions.append(Deletion(y: y + lineHeight, count: count))
+                deletions.append(Deletion(y: bottomY, count: count))
             }
             return true
         }
@@ -234,6 +246,23 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         }
         replace(source)
     }
+
+    func setWordWrap(_ enabled: Bool) {
+        guard let container = text.textContainer, container.widthTracksTextView != enabled else { return }
+        let clip = scroll.contentView
+        text.isHorizontallyResizable = !enabled
+        scroll.hasHorizontalScroller = !enabled
+        container.widthTracksTextView = enabled
+        if enabled {
+            text.setFrameSize(NSSize(width: clip.bounds.width, height: text.frame.height))
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+            scroll.reflectScrolledClipView(clip)
+        } else {
+            container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        }
+        lastChangeJump = nil
+        redraw()
+    }
     @objc private func fontSizeChanged() {
         text.font = fontSettings.fonts.regular
         text.typingAttributes[.font] = fontSettings.fonts.regular
@@ -334,7 +363,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         layout.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
             let y = inset + fragment.layoutFragmentFrame.minY
             if top == nil { top = y }
-            bottom = y + (fragment.textLineFragments.first?.typographicBounds.height ?? fragment.layoutFragmentFrame.height)
+            bottom = y + fragment.sourceLineHeight
             let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
             return offset < lastOffset && bottom - (top ?? y) < viewportHeight
         }
@@ -376,7 +405,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         if matchLength != nil { view.window?.contentView?.layoutSubtreeIfNeeded() }
         text.setSelectedRange(range)
         text.scrollRangeToVisible(range)
-        if matchLength != nil { alignSearchMatch(range) }
+        if matchLength != nil && scroll.hasHorizontalScroller { alignSearchMatch(range) }
         redraw()
     }
 

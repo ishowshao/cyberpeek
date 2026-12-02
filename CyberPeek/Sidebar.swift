@@ -7,7 +7,8 @@ final class SideNode {
         case directory(URL), file(URL, deletion: Change? = nil), group, repository(String), hit(SearchHit), change(URL, Change), commit(URL, Commit), message
         case untrackedDirectory(URL, URL), changeRange(URL, [Change], Range<Int>, Bool)
     }
-    let name: String, key: String
+    let key: String
+    fileprivate(set) var name: String
     fileprivate(set) var role: Role
     var children: [SideNode]?
     init(_ name: String, _ key: String, _ role: Role, children: [SideNode]? = nil) {
@@ -20,18 +21,25 @@ final class SideNode {
     var expandable: Bool {
         switch role { case .directory,.untrackedDirectory,.changeRange,.group,.repository,.commit: return true; default: return false }
     }
+    fileprivate var gitDetail: String? {
+        switch role {
+        case let .repository(branch): return branch
+        case let .change(_, change): return change.flag
+        default: return nil
+        }
+    }
     func items(in tree: GitFileTree?) -> [SideNode] {
         if let children { return children }
         switch role {
         case let .untrackedDirectory(repo, url):
             if let changes = tree?.untrackedChildren[url.path] {
-                children = Self.changeNodes(changes, repo: repo, shortNames: true)
+                children = Self.changeNodes(changes, repo: repo, shortNames: true, parentKey: key)
             } else {
                 children = [SideNode("正在读取…", key + "|loading", .message)]
             }
             return children ?? []
         case let .changeRange(repo, changes, range, shortNames):
-            children = Self.changeNodes(changes, repo: repo, range: range, shortNames: shortNames)
+            children = Self.changeNodes(changes, repo: repo, range: range, shortNames: shortNames, parentKey: key)
             return children ?? []
         default: break
         }
@@ -65,7 +73,12 @@ final class SideNode {
         return nodes
     }
 
-    static func changeNodes(_ changes: [Change], repo: URL, range: Range<Int>? = nil, shortNames: Bool = false) -> [SideNode] {
+    fileprivate static func changeListKey(_ change: Change, repo: URL) -> String {
+        "\(repo.path)|\(change.area.rawValue)|\(change.revision ?? "")"
+    }
+
+    static func changeNodes(_ changes: [Change], repo: URL, range: Range<Int>? = nil,
+                            shortNames: Bool = false, parentKey: String? = nil) -> [SideNode] {
         let range = range ?? changes.indices
         // Keep even a flat directory with thousands of siblings out of a single outline expansion.
         let limit = 200
@@ -76,13 +89,14 @@ final class SideNode {
                 let end = min(start + size, range.upperBound)
                 let first = changes[start], last = changes[end-1]
                 let title = "\((first.path as NSString).lastPathComponent) … \((last.path as NSString).lastPathComponent)"
-                return SideNode(title, "\(repo.path)|\(first.area.rawValue)|\(first.revision ?? "")|range|\(first.path)|\(size)",
+                let parent = parentKey ?? changeListKey(first, repo: repo)
+                return SideNode(title, "\(parent)|range|\(start)|\(size)",
                                 .changeRange(repo, changes, start..<end, shortNames))
             }
         }
         return changes[range].map { change in
             let name = shortNames ? (change.path as NSString).lastPathComponent : change.path
-            let key = "\(repo.path)|\(change.area.rawValue)|\(change.revision ?? "")|\(change.path)"
+            let key = changeListKey(change, repo: repo) + "|" + change.path
             if change.isUntrackedDirectory {
                 return SideNode(name, key, .untrackedDirectory(repo, repo.appendingPathComponent(change.path, isDirectory: true)))
             }
@@ -196,7 +210,7 @@ private struct FileBadge: Equatable {
         } else {
             guard tree.changedDirectories.contains(node.key) else { return nil }
             text = "•"
-            fontSize = 15 // The system font's bullet is 3 points across at this size.
+            fontSize = 19 // The system font's bullet is 4 points across at this size.
             color = Palette.blue
             toolTip = "\(node.name) · 包含 Git 变更"
         }
@@ -278,6 +292,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         switchTo(.files)
     }
     func switchTo(_ next: Section) {
+        if section == .git && next == .git { return }
         remember()
         section = next; roots = []; header.stringValue = section.rawValue
         count.toolTip = nil
@@ -317,15 +332,16 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     func reload(rememberCurrent: Bool = true) {
         let previous = displayedFileTree
         displayedFileTree = section == .files ? git?.fileTree : nil
-        if rememberCurrent, section == .files {
-            refreshFiles(previous: previous)
+        if rememberCurrent {
+            switch section {
+            case .files: refreshFiles(previous: previous)
+            case .search: refreshSearchResults()
+            case .git:
+                remember()
+                refreshGitRows(gitRoots())
+            }
             return
         }
-        if rememberCurrent, section == .search {
-            refreshSearchResults()
-            return
-        }
-        if rememberCurrent { remember() }
         let selected = outline.selectedRow >= 0 ? (outline.item(atRow: outline.selectedRow) as? SideNode)?.key : nil
         reloading = true
         switch section {
@@ -333,22 +349,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
             roots = folder.map { [SideNode($0.lastPathComponent,$0.path,.directory($0))] } ?? []
             count.stringValue = ""
         case .git:
-            roots = []
-            count.stringValue = ""
-            if let git, let folder {
-                for state in git.repositories {
-                    let groups = gitGroups(for: state)
-                    if state.contains(folder.path) {
-                        roots += groups
-                        count.stringValue = state.branch
-                    } else {
-                        roots.append(SideNode(workspaceRelativePath(of: state.repo, from: folder), state.repo.path,
-                                              .repository(state.branch), children: groups))
-                    }
-                }
-                for error in git.errors { roots.append(SideNode(error, error, .message)) }
-                if roots.isEmpty { roots = [SideNode("当前文件夹没有 Git 仓库", "git-message", .message)] }
-            } else { roots = [SideNode(gitMessage, "git-message", .message)] }
+            roots = gitRoots()
         case .search:
             let groups = Dictionary(grouping: hits, by: \.path)
             roots = groups.keys.sorted().map { path in
@@ -359,14 +360,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         outline.reloadData()
         func expand(_ nodes: [SideNode], depth: Int) {
             for node in nodes where node.expandable {
-                let open: Bool
-                if section == .git {
-                    switch node.role {
-                    case .repository: open = gitExpansion[node.key] ?? true
-                    case .group: open = gitExpansion[node.key] ?? !node.key.hasSuffix("|history")
-                    default: open = gitExpansion[node.key] ?? false
-                    }
-                } else { open = states[section]?.contains(node.key) ?? (depth == 0) }
+                let open = states[section]?.contains(node.key) ?? (depth == 0)
                 if open || (section == .search && depth == 0 && groupsNew.contains(node.key)) {
                     outline.expandItem(node); expand(node.items(in: git?.fileTree),depth:depth+1)
                 }
@@ -374,7 +368,8 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         let groupsNew = Set(roots.map(\.key)).subtracting(previousSearchGroups)
         if section == .search { previousSearchGroups = Set(roots.map(\.key)) }
-        expand(roots,depth:0)
+        if section == .git { expandGitRows(roots) }
+        else { expand(roots,depth:0) }
         if let selected, let row = (0..<outline.numberOfRows).first(where: { (outline.item(atRow:$0) as? SideNode)?.key == selected }) {
             outline.selectRowIndexes(IndexSet(integer: row),byExtendingSelection:false)
         }
@@ -403,7 +398,73 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         if let edit = OutlineEdit(nil, from: roots, to: updated) { edits.insert(edit, at: 0) }
         previousSearchGroups = Set(groups.keys)
-        if !edits.isEmpty { applyEdits(edits, expanding: newGroups) }
+        if !edits.isEmpty {
+            applyEdits(edits) { for group in newGroups { outline.expandItem(group) } }
+        }
+    }
+
+    private func refreshGitRows(_ updated: [SideNode]) {
+        var edits = [OutlineEdit](), changed = [SideNode]()
+        func reconcile(_ old: [SideNode], with incoming: [SideNode], parent: SideNode?) {
+            var byKey = Dictionary(old.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            let children = incoming.map { candidate -> SideNode in
+                guard let node = byKey.removeValue(forKey: candidate.key), node.expandable == candidate.expandable else { return candidate }
+                if node === candidate { return node } // Cached files of an immutable commit.
+                if node.name != candidate.name || node.gitDetail != candidate.gitDetail { changed.append(node) }
+                node.name = candidate.name
+                node.role = candidate.role
+                if candidate.children != nil || node.children != nil {
+                    reconcile(node.children ?? [], with: candidate.items(in: git?.fileTree), parent: node)
+                }
+                return node
+            }
+            if let edit = OutlineEdit(parent, from: old, to: children) {
+                if let first = children.first, case .changeRange = first.role, !old.isEmpty, first !== old.first {
+                    keepVisibleChangesInPages(children)
+                }
+                edits.append(edit)
+            } else if let parent, parent.children == nil {
+                parent.children = children
+            }
+        }
+        reconcile(roots, with: updated, parent: nil)
+        if !edits.isEmpty { applyEdits(edits) { expandGitRows(roots) } }
+        let rows = IndexSet(changed.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+        if !rows.isEmpty { outline.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0)) }
+    }
+
+    private func keepVisibleChangesInPages(_ pages: [SideNode]) {
+        // Crossing a page-size threshold can move every visible file under a new disclosure row.
+        guard let first = pages.first, case let .changeRange(repo, changes, range, _) = first.role else { return }
+        let prefix = SideNode.changeListKey(changes[range.lowerBound], repo: repo) + "|"
+        var keys = Set(visibleRowOffsets(in: outline.visibleRect).keys)
+        if let selected = outline.item(atRow: outline.selectedRow) as? SideNode { keys.insert(selected.key) }
+        let paths = Set(keys.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+        guard !paths.isEmpty else { return }
+        func mark(_ nodes: [SideNode]) {
+            for node in nodes {
+                guard case let .changeRange(_, changes, range, _) = node.role else { return }
+                if changes[range].contains(where: { paths.contains($0.path) }) {
+                    gitExpansion[node.key] = true
+                    mark(node.items(in: git?.fileTree))
+                }
+            }
+        }
+        mark(pages)
+    }
+
+    private func expandGitRows(_ nodes: [SideNode]) {
+        for node in nodes where node.expandable {
+            let normallyOpen: Bool
+            switch node.role {
+            case .repository: normallyOpen = true
+            case .group: normallyOpen = !node.key.hasSuffix("|history")
+            default: normallyOpen = false
+            }
+            guard gitExpansion[node.key] ?? normallyOpen else { continue }
+            if !outline.isItemExpanded(node) { outline.expandItem(node) }
+            expandGitRows(node.items(in: git?.fileTree))
+        }
     }
 
     private func refreshFiles(previous: GitFileTree?) {
@@ -451,7 +512,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         for child in children where child.children != nil { collectEdits(in: child, tree: tree, edits: &edits) }
     }
 
-    private func applyEdits(_ edits: [OutlineEdit], expanding newGroups: [SideNode] = []) {
+    private func applyEdits(_ edits: [OutlineEdit], expandNewItems: () -> Void = {}) {
         outline.preservingViewport = true
         defer { outline.preservingViewport = false }
         let visibleEdits = edits.filter { $0.parent == nil || outline.isItemExpanded($0.parent) }
@@ -469,7 +530,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
             if !edit.inserted.isEmpty { outline.insertItems(at: edit.inserted, inParent: edit.parent, withAnimation: []) }
         }
         outline.endUpdates()
-        for group in newGroups { outline.expandItem(group) }
+        expandNewItems()
         if let selected, (outline.item(atRow: outline.selectedRow) as? SideNode)?.key != selected {
             if let row = (0..<outline.numberOfRows).first(where: { (outline.item(atRow: $0) as? SideNode)?.key == selected }) {
                 outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -524,6 +585,24 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         })
     }
     private var previousSearchGroups = Set<String>()
+    private func gitRoots() -> [SideNode] {
+        count.stringValue = ""
+        guard let git, let folder else { return [SideNode(gitMessage, "git-message", .message)] }
+        var nodes = [SideNode]()
+        for state in git.repositories {
+            let groups = gitGroups(for: state)
+            if state.contains(folder.path) {
+                nodes += groups
+                count.stringValue = state.branch
+            } else {
+                nodes.append(SideNode(workspaceRelativePath(of: state.repo, from: folder), state.repo.path,
+                                      .repository(state.branch), children: groups))
+            }
+        }
+        for error in git.errors { nodes.append(SideNode(error, error, .message)) }
+        return nodes.isEmpty ? [SideNode("当前文件夹没有 Git 仓库", "git-message", .message)] : nodes
+    }
+
     private func gitGroups(for state: GitState) -> [SideNode] {
         let repo = state.repo
         var groups = [SideNode]()
@@ -580,7 +659,9 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         case .group: return rowView(node.name,heading:true)
         case .message: return rowView(node.name,color:Palette.muted)
         case .hit: return rowView(node.name)
-        case let .change(_, c): return rowView(node.name,icon:"doc",color:c.flag == "D" ? Palette.red : Palette.green,detail:c.flag)
+        case let .change(_, change):
+            let color = change.flag == "D" ? Palette.red : Palette.green
+            return rowView(node.name, icon: "doc", color: color, detail: change.flag, detailColor: color)
         case let .commit(_, c): return rowView(c.title, icon:"clock", color:Palette.blue,detail:String(c.id.prefix(7)))
         }
     }

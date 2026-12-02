@@ -262,6 +262,91 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 97)
     }
 
+    @MainActor func testGitRefreshKeepsManuallyScrolledChangesInPlace() throws {
+        let root = try makeTestWorkspace()
+        try ShellJob().run(Tools.git, ["init", "-q"], in: root)
+        let files = (0..<100).map { root.appendingPathComponent(String(format: "file-%03d.txt", $0)) }
+        for file in files { try Data().write(to: file) }
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        bench.window.orderFront(nil)
+        bench.openFolder(root, remember: false)
+        bench.selectSection(.git)
+        let outline = try XCTUnwrap(descendants(NSOutlineView.self, of: bench.side.view).first)
+        func waitForCount(_ count: Int) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in outline.numberOfRows == count }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed)
+        }
+        func row(_ name: String) throws -> Int {
+            try XCTUnwrap((0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SideNode)?.name == name })
+        }
+        func offset(_ name: String) throws -> CGFloat {
+            outline.rect(ofRow: try row(name)).minY - outline.visibleRect.minY
+        }
+        waitForCount(101)
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let anchor = files[60].lastPathComponent, selected = files[4].lastPathComponent
+        outline.selectRowIndexes(IndexSet(integer: try row(selected)), byExtendingSelection: false)
+        outline.scroll(NSPoint(x: 0, y: outline.rect(ofRow: try row(anchor)).minY + 7))
+        let cell = try XCTUnwrap(outline.view(atColumn: 0, row: try row(anchor), makeIfNecessary: true))
+        bench.side.reload()
+        XCTAssertEqual(try offset(anchor), -7, accuracy: 1)
+        XCTAssertTrue(try outline.view(atColumn: 0, row: row(anchor), makeIfNecessary: true) === cell)
+
+        // FSEvents triggers a real Git refresh and inserts a change above the viewport.
+        try Data().write(to: root.appendingPathComponent("added.txt"))
+        waitForCount(102)
+        XCTAssertEqual(try offset(anchor), -7, accuracy: 1)
+        XCTAssertEqual(outline.selectedRow, try row(selected))
+        let next = files[61].lastPathComponent, nextOffset = try offset(next)
+        try FileManager.default.removeItem(at: files[60])
+        waitForCount(101)
+        XCTAssertEqual(try offset(next), nextOffset, accuracy: 1)
+        XCTAssertEqual(outline.selectedRow, try row(selected))
+    }
+
+    @MainActor func testGitPagingKeepsVisibleFileWhenRangesAppearOrShift() throws {
+        let root = try makeTestWorkspace()
+        try ShellJob().run(Tools.git, ["init", "-q"], in: root)
+        let files = (0..<410).map { root.appendingPathComponent(String(format: "file-%03d.txt", $0)) }
+        for file in files.prefix(200) { try Data().write(to: file) }
+        let bench = Workbench()
+        defer { bench.window.orderOut(nil) }
+        bench.window.orderFront(nil)
+        bench.side.reset(root)
+        func refresh() throws {
+            bench.side.git = try WorkspaceGit.read(in: root, previous: nil, changedPaths: nil, job: ShellJob())
+            bench.side.reload()
+        }
+        try refresh()
+        bench.side.switchTo(.git)
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let outline = try XCTUnwrap(descendants(NSOutlineView.self, of: bench.side.view).first)
+        func row(_ name: String) throws -> Int {
+            try XCTUnwrap((0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SideNode)?.name == name })
+        }
+        func scroll(to name: String) throws {
+            outline.scroll(NSPoint(x: 0, y: outline.rect(ofRow: try row(name)).minY + 6))
+        }
+        func checkOffset(_ name: String) throws {
+            XCTAssertEqual(outline.rect(ofRow: try row(name)).minY - outline.visibleRect.minY, -6, accuracy: 1)
+        }
+        let first = files[100].lastPathComponent
+        try scroll(to: first)
+        for file in files.dropFirst(200) { try Data().write(to: file) }
+        try refresh()
+        try checkOffset(first)
+        let secondPage = try XCTUnwrap(outline.item(atRow: try row("file-200.txt … file-399.txt")) as? SideNode)
+        outline.expandItem(secondPage)
+        let second = files[260].lastPathComponent
+        try scroll(to: second)
+        try Data().write(to: root.appendingPathComponent("added.txt"))
+        try refresh()
+        try checkOffset(second)
+        XCTAssertTrue(outline.isItemExpanded(secondPage))
+        XCTAssertEqual(secondPage.name, "file-199.txt … file-398.txt")
+    }
+
     func testWideChangeListKeepsExpandedGroupWhenFilesArrive() throws {
         let repo = try makeTestWorkspace()
         let changes = (0..<401).map { Change(path: "files/\($0).js", oldPath: nil, flag: "U", area: .untracked) }
@@ -548,15 +633,16 @@ final class WorkspaceTests: XCTestCase {
             return descendants(NSTextField.self, of: cell).map(\.stringValue)
         }
         waitFor { labels("changed.md") == ["changed.md", "M"] }
-        func checkBadgeFits(_ name: String) throws {
-            let cell = try XCTUnwrap(outline.view(atColumn: 0, row: try XCTUnwrap(row(name)), makeIfNecessary: true))
+        @discardableResult func badgeRightEdge(at index: Int) throws -> CGFloat {
+            let cell = try XCTUnwrap(outline.view(atColumn: 0, row: index, makeIfNecessary: true))
             let badge = try XCTUnwrap(descendants(NSTextField.self, of: cell).last)
             bench.side.view.layoutSubtreeIfNeeded()
             let bounds = badge.convert(badge.bounds, to: outline)
             XCTAssertLessThanOrEqual(bounds.maxX, outline.visibleRect.maxX - 4)
             XCTAssertGreaterThanOrEqual(bounds.width, badge.intrinsicContentSize.width)
+            return bounds.maxX
         }
-        try checkBadgeFits("changed.md")
+        try badgeRightEdge(at: XCTUnwrap(row("changed.md")))
         XCTAssertEqual(labels("new.md"), ["new.md", "AM"])
         XCTAssertEqual(labels(longName), [longName, "U"])
         XCTAssertEqual(labels("after.md"), ["after.md", "R"])
@@ -566,12 +652,22 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(labels("gone.md"), ["gone.md", "D"])
         bench.split.setPosition(180, ofDividerAt: 0)
         bench.window.contentView?.layoutSubtreeIfNeeded()
-        try checkBadgeFits("gone.md")
-        try checkBadgeFits(longName)
+        try badgeRightEdge(at: XCTUnwrap(row("gone.md")))
+        let explorerEdge = try badgeRightEdge(at: XCTUnwrap(row(longName)))
         outline.selectRowIndexes(IndexSet(integer: try XCTUnwrap(row("gone.md"))), byExtendingSelection: false)
         outline.sendAction(outline.doubleAction, to: outline.target)
         waitFor { bench.current?.isPatch == true }
         XCTAssertTrue(bench.current?.text.string.contains("-old/nested/gone.md") == true)
+
+        bench.side.switchTo(.git)
+        var flags = Set<String>()
+        for index in 0..<outline.numberOfRows {
+            guard let node = outline.item(atRow: index) as? SideNode, case let .change(_, change) = node.role else { continue }
+            flags.insert(change.flag)
+            XCTAssertEqual(try badgeRightEdge(at: index), explorerEdge, accuracy: 1, "\(change.flag) \(node.name)")
+        }
+        XCTAssertEqual(flags, ["M", "D", "A", "R", "U"])
+        bench.side.switchTo(.files)
 
         try git("restore", "--", "changed.md", "old")
         try git("add", "new.md")
@@ -818,6 +914,41 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(initial.root?.path, expected.path)
     }
 
+    @MainActor func testSessionRestoresWindowFrameWithoutTabsAndReadsOlderSessions() throws {
+        let original = Workbench(), reopened = Workbench()
+        original.root = try makeTestWorkspace()
+        let screen = try XCTUnwrap(original.window.screen ?? NSScreen.main).visibleFrame
+        let frame = NSRect(x: screen.minX + 24, y: screen.minY + 32, width: 844, height: 548)
+        original.window.setFrame(frame, display: false)
+        original.window.contentView?.layoutSubtreeIfNeeded()
+        original.split.setPosition(365, ofDividerAt: 0)
+        original.toggleSidebar()
+        let data = try JSONEncoder().encode(XCTUnwrap(original.session))
+        let saved = try JSONDecoder().decode(WorkspaceSession.self, from: data)
+        XCTAssertTrue(saved.tabs.isEmpty)
+        reopened.restoreSession(saved)
+        XCTAssertEqual(reopened.window.frame, original.window.frame)
+        XCTAssertEqual(reopened.side.view.frame.width, 365, accuracy: 1)
+        original.toggleSidebar()
+        XCTAssertEqual(original.side.view.frame.width, 365, accuracy: 1)
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "windowFrame")
+        json.removeValue(forKey: "sidebarWidth")
+        let legacy = try JSONDecoder().decode(WorkspaceSession.self, from: JSONSerialization.data(withJSONObject: json))
+        reopened.window.center()
+        reopened.setSidebarWidth(290)
+        let fallback = reopened.window.frame
+        reopened.restoreSession(legacy)
+        XCTAssertEqual(reopened.window.frame, fallback)
+        XCTAssertEqual(reopened.side.view.frame.width, 290, accuracy: 1)
+
+        var oversized = saved
+        oversized.sidebarWidth = 2000
+        reopened.restoreSession(oversized)
+        XCTAssertGreaterThanOrEqual(reopened.body.frame.width, 299)
+    }
+
     @MainActor func testSessionRestoresAvailableTabsInOrderAndKeepsSelectedPreview() async throws {
         let folder = try makeTestWorkspace()
         let file = folder.appendingPathComponent("notes.txt"), svg = folder.appendingPathComponent("icon.svg")
@@ -853,7 +984,7 @@ final class WorkspaceTests: XCTestCase {
         try ShellJob().run(Tools.git, ["add", "notes.txt"], in: folder)
         let restore = try JSONDecoder().decode(WorkspaceSession.self, from: stored)
         next.openFolder(restore.folder, remember: false)
-        next.restoreTabs(restore)
+        next.restoreSession(restore)
         XCTAssertEqual(next.session?.tabs.map(\.target), targets)
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in next.restoringSession == nil }, object: nil)
         await fulfillment(of: [loaded], timeout: 5)
@@ -865,7 +996,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNil(next.window.attachedSheet)
 
         next.openFolder(folder, remember: false)
-        next.restoreTabs(restore)
+        next.restoreSession(restore)
         let extras = ["first.txt", "second.txt"].map { folder.appendingPathComponent($0) }
         for url in extras { try Data().write(to: url); next.enqueueFile(url) }
         let requested = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

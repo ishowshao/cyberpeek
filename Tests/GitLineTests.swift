@@ -6,7 +6,8 @@ final class GitLineTests: XCTestCase {
         let repo = try makeTestWorkspace()
         let file = repo.appendingPathComponent("review.txt")
         let clean = repo.appendingPathComponent("clean.txt")
-        let original = (1...4_000).map { "original line \($0)" }
+        var original = (1...4_000).map { "original line \($0)" }
+        for i in [101, 188] { original[i] += String(repeating: " wrapped", count: 35) }
         try original.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
         try Data().write(to: clean)
         let job = ShellJob()
@@ -77,6 +78,18 @@ final class GitLineTests: XCTestCase {
         press(up)
         try checkLastLine()
         XCTAssertEqual(editor.text.selectedRange(), NSRange(location: 0, length: 0))
+
+        editor.setWordWrap(true)
+        editor.go(1)
+        press(down)
+        press(down)
+        let endOfChange = try row(103).lowerBound
+        XCTAssertGreaterThan(endOfChange, try row(102).upperBound + 1)
+        XCTAssertEqual(clip.bounds.midY, try (row(100).lowerBound + endOfChange) / 2, accuracy: 1)
+        press(down)
+        XCTAssertGreaterThan(try row(190).lowerBound, try row(189).upperBound + 1)
+        XCTAssertEqual(clip.bounds.midY, try row(190).lowerBound, accuracy: 1)
+
         bench.open(.file(clean))
         waitFor { bench.current?.url == clean }
         XCTAssertFalse(down.isEnabled || up.isEnabled)
@@ -84,21 +97,24 @@ final class GitLineTests: XCTestCase {
 
     @MainActor func testStripeStartsAtGutterEdgeAndTintReachesPastShortText() throws {
         let file = try makeTestWorkspace().appendingPathComponent("sample.txt")
-        let editor = Editor(url: file, identity: file.path, title: "sample", source: "a\nb\n")
+        let firstLine = String(repeating: "a ", count: 45)
+        let editor = Editor(url: file, identity: file.path, title: "sample", source: firstLine + "\nb\n")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 240),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = editor.view
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         editor.view.layoutSubtreeIfNeeded()
+        editor.setWordWrap(true)
         let layout = try XCTUnwrap(editor.text.textLayoutManager)
         layout.textViewportLayoutController.layoutViewport()
         let content = try XCTUnwrap(layout.textContentManager)
-        func pixel(x: CGFloat, offset: Int) throws -> NSColor {
+        func pixel(x: CGFloat, offset: Int, visualRow: Int = 0) throws -> NSColor {
             let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: offset))
             let fragment = try XCTUnwrap(layout.textLayoutFragment(for: location))
             let top = fragment.layoutFragmentFrame.minY + editor.text.textContainerOrigin.y
-            let y = editor.view.convert(NSPoint(x: 0, y: top + 4), from: editor.text).y
+            let rowHeight = try XCTUnwrap(fragment.textLineFragments.first).typographicBounds.height
+            let y = editor.view.convert(NSPoint(x: 0, y: top + CGFloat(visualRow) * rowHeight + 4), from: editor.text).y
             let rect = NSRect(x: x, y: y, width: 1, height: 1)
             let bitmap = try XCTUnwrap(editor.view.bitmapImageRepForCachingDisplay(in: rect))
             editor.view.cacheDisplay(in: rect, to: bitmap)
@@ -108,10 +124,12 @@ final class GitLineTests: XCTestCase {
         window.displayIfNeeded()
         let stripe = try pixel(x: 1, offset: 0)
         let tinted = try pixel(x: 485, offset: 0)
-        let plain = try pixel(x: 485, offset: 2)
+        let plain = try pixel(x: 485, offset: firstLine.utf16.count + 1)
         XCTAssertGreaterThan(stripe.greenComponent, tinted.greenComponent + 0.2)
         XCTAssertGreaterThan(tinted.greenComponent, plain.greenComponent + 0.03)
         XCTAssertEqual(try pixel(x: 20, offset: 0), tinted)
+        XCTAssertEqual(try pixel(x: 1, offset: 0, visualRow: 1), stripe)
+        XCTAssertEqual(try pixel(x: 485, offset: 0, visualRow: 1), tinted)
     }
 
     @MainActor func testWorkingEditorComparedToCommitAcrossEditsSavesAndCommits() throws {

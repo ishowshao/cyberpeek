@@ -192,6 +192,7 @@ extension Workbench {
             editorHost.place(editor?.view ?? welcome)
             if let editor { window.makeFirstResponder(editor.text); editor.becameVisible() }
         }
+        updateWordWrap()
         updateTabs(); updateStatus()
         refreshLineChanges()
         if let doc, explorerReveal != .preserve { side.reveal(doc.url, centerSelectedRow: explorerReveal == .center) }

@@ -1,14 +1,32 @@
 import AppKit
 
+private final class WorkbenchWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        // AppKit sends Option-only keystrokes to the text input system before the main menu.
+        if event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .option,
+           NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }
+        super.sendEvent(event)
+    }
+}
+
 final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
-    let window = NSWindow(contentRect: NSRect(x:0,y:0,width:1180,height:748), styleMask:[.titled,.closable,.miniaturizable,.resizable], backing:.buffered,defer:false)
+    let window: NSWindow = WorkbenchWindow(contentRect: NSRect(x:0,y:0,width:1180,height:748), styleMask:[.titled,.closable,.miniaturizable,.resizable], backing:.buffered,defer:false)
+    private var frameBeforeFullScreen: String?
+    var savedWindowFrame: String { frameBeforeFullScreen ?? window.frameDescriptor }
     let side = Sidebar(), quick = QuickOpen()
     let split = NSSplitView(), rail = NSView(), body = NSView(), editorHost = NSView()
+    private var lastVisibleSidebarWidth: CGFloat = 260
+    var sidebarWidth: CGFloat { side.view.isHidden ? lastVisibleSidebarWidth : side.view.frame.width }
     let tabs = NSStackView(), tabScroll = OverlayScrollView()
     let crumb = label("",11,color:Palette.muted), branch = label("",11), position = label("",11), format = label("",11)
     let statusMessage = label("",11,color:Palette.muted)
     let conflictBar = NSView(), crumbBar = NSView()
     let imagePreview = ImagePreview()
+    let wordWrapSettings: WordWrapSettings
+    lazy var wordWrapButton = ActionButton(icon: "arrow.turn.down.left", tip: "自动换行", size: 13) { [weak self] in
+        self?.wordWrapSettings.toggle()
+    }
     lazy var previewButton = ActionButton(icon: "eye", tip: "预览 SVG", size: 13) { [weak self] in
         guard let self, let editor = self.current, editor.supportsSVGPreview else { return }
         editor.showsSVGPreview.toggle()
@@ -59,10 +77,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     var targets: [String:Target] = [:], back = [Location](), forward = [Location]()
     var welcome: NSView!
     let moveToTrash: (URL) throws -> Void
-    init(pathPasteboard: NSPasteboard = .general, moveToTrash: @escaping (URL) throws -> Void = {
+    init(pathPasteboard: NSPasteboard = .general, wordWrapSettings: WordWrapSettings = .shared, moveToTrash: @escaping (URL) throws -> Void = {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }) {
         self.pathPasteboard = pathPasteboard
+        self.wordWrapSettings = wordWrapSettings
         self.moveToTrash = moveToTrash
         super.init()
         window.delegate = self; window.minSize = NSSize(width:740,height:420)
@@ -71,6 +90,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         window.appearance = NSAppearance(named:.darkAqua)
         window.backgroundColor = Palette.canvas; window.toolbarStyle = .unifiedCompact
         setupToolbar(); build()
+        NotificationCenter.default.addObserver(self, selector: #selector(updateWordWrap), name: WordWrapSettings.didChange, object: wordWrapSettings)
         side.onFolder = { [weak self] in self?.chooseFolder() }
         side.onCopyRelativePath = { [weak self] url in self?.copyRelativePath(of: url) }
         side.onTrashFile = { [weak self] url in self?.trashFile(url) }
@@ -129,7 +149,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         NSLayoutConstraint.activate([railColumn.leadingAnchor.constraint(equalTo:rail.leadingAnchor),railColumn.topAnchor.constraint(equalTo:rail.topAnchor,constant:5)])
         split.isVertical = true; split.dividerStyle = .thin; split.delegate = self
         split.addArrangedSubview(side.view); split.addArrangedSubview(body)
-        side.view.setFrameSize(NSSize(width:260,height:600))
+        side.view.setFrameSize(NSSize(width:lastVisibleSidebarWidth,height:600))
         split.setHoldingPriority(.defaultHigh,forSubviewAt:0)
         let row = stack([rail,split]); main.place(row); rail.width(49)
         for v in [rail,split] { v.heightAnchor.constraint(equalTo:row.heightAnchor).isActive = true }
@@ -146,8 +166,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         let breadcrumb = stack([crumb, copyPath], spacing: 3)
         breadcrumb.translatesAutoresizingMaskIntoConstraints = false
         crumbBar.addSubview(breadcrumb)
-        let changeButtons = stack([previewButton, previousChange, nextChange], spacing: 2)
-        for button in [previewButton, previousChange, nextChange] { button.width(24); button.height(24) }
+        wordWrapButton.setButtonType(.pushOnPushOff)
+        let buttons = [previewButton, wordWrapButton, previousChange, nextChange]
+        let changeButtons = stack(buttons, spacing: 2)
+        for button in buttons { button.width(24); button.height(24) }
         changeButtons.translatesAutoresizingMaskIntoConstraints = false
         crumbBar.addSubview(changeButtons)
         NSLayoutConstraint.activate([
@@ -166,8 +188,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         body.place(area)
         for v in [tabScroll,crumbBar,conflictBar,editorHost] { v.widthAnchor.constraint(equalTo:area.widthAnchor).isActive = true }
         welcome = welcomeView()
-        window.contentView?.layoutSubtreeIfNeeded()
-        split.setPosition(260,ofDividerAt:0)
+        setSidebarWidth(lastVisibleSidebarWidth)
     }
     private func welcomeView() -> NSView {
         let container = NSView()
@@ -193,7 +214,20 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         if section == .search { window.makeFirstResponder(side.query) }
         if section == .git { refreshGit() }
     }
-    func toggleSidebar() { side.view.isHidden.toggle(); split.adjustSubviews(); if !side.view.isHidden { split.setPosition(260,ofDividerAt:0) } }
+    func setSidebarWidth(_ width: CGFloat) {
+        guard width.isFinite, width > 0 else { return }
+        lastVisibleSidebarWidth = width
+        guard !side.view.isHidden else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        split.setPosition(width, ofDividerAt: 0)
+    }
+
+    func toggleSidebar() {
+        lastVisibleSidebarWidth = sidebarWidth
+        side.view.isHidden.toggle()
+        split.adjustSubviews()
+        if !side.view.isHidden { setSidebarWidth(lastVisibleSidebarWidth) }
+    }
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { 170 }
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { splitView.bounds.width-300 }
     func chooseFolder() {
@@ -330,7 +364,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
                     self.fullGitRefreshQueued = false
                     self.queuedGitPaths.removeAll()
                     self.refreshGit(changedPaths: next)
-                } else if self.side.section == .files, self.side.git?.fileTree.untrackedRoots.isEmpty == false {
+                } else if self.side.section != .search, self.side.git?.fileTree.untrackedRoots.isEmpty == false {
                     // A folder may have been expanded after this job captured its directory list.
                     self.requestGitDetails()
                 }
@@ -388,6 +422,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         lineBaseline = nil
         current?.setLineChanges(immediate)
     }
+    @objc func updateWordWrap() {
+        let enabled = wordWrapSettings.isEnabled
+        wordWrapButton.state = enabled ? .on : .off
+        wordWrapButton.contentTintColor = enabled ? Palette.blue : Palette.muted
+        wordWrapButton.isHidden = current == nil || current?.showsSVGPreview == true
+        if !wordWrapButton.isHidden { current?.setWordWrap(enabled) }
+    }
+
     private func updateChangeButtons() {
         let enabled = current?.lineChanges.hunks.isEmpty == false
         previousChange.isEnabled = enabled
@@ -488,6 +530,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { documents.allSatisfy { confirmClosing($0) } }
+    func windowWillEnterFullScreen(_ notification: Notification) { frameBeforeFullScreen = window.frameDescriptor }
+    func windowDidExitFullScreen(_ notification: Notification) { frameBeforeFullScreen = nil }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { frameBeforeFullScreen = nil }
     func windowDidBecomeMain(_ notification: Notification) {
         if side.git?.repositories.isEmpty == false { refreshGit() }
     }

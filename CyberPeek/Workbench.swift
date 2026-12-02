@@ -11,8 +11,13 @@ private final class WorkbenchWindow: NSWindow {
 }
 
 final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
-    let window: NSWindow = WorkbenchWindow(contentRect: NSRect(x:0,y:0,width:1180,height:748), styleMask:[.titled,.closable,.miniaturizable,.resizable], backing:.buffered,defer:false)
-    private var frameBeforeFullScreen: String?
+    static let defaultWindowSize = CGSize(width: 1180, height: 748)
+    let window: NSWindow = WorkbenchWindow(contentRect: NSRect(origin: .zero, size: Workbench.defaultWindowSize), styleMask:[.titled,.closable,.miniaturizable,.resizable], backing:.buffered,defer:false)
+    var windowLayout = WindowLayout()
+    var applyingWindowLayout = false, layoutCaptureScheduled = false
+    var requestsFullScreen = false, fullScreenTransition = false, applyAfterFullScreenExit = false
+    var onFullScreenRestored: (() -> Void)?
+    var frameBeforeFullScreen: String?
     var savedWindowFrame: String { frameBeforeFullScreen ?? window.frameDescriptor }
     let side = Sidebar(), quick = QuickOpen()
     let split = NSSplitView(), rail = NSView(), body = NSView(), editorHost = NSView()
@@ -530,14 +535,12 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { documents.allSatisfy { confirmClosing($0) } }
-    func windowWillEnterFullScreen(_ notification: Notification) { frameBeforeFullScreen = window.frameDescriptor }
-    func windowDidExitFullScreen(_ notification: Notification) { frameBeforeFullScreen = nil }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { frameBeforeFullScreen = nil }
     func windowDidBecomeMain(_ notification: Notification) {
         if side.git?.repositories.isEmpty == false { refreshGit() }
     }
     func windowWillClose(_ notification: Notification) {
         if quick.isVisible { quick.dismiss() }
+        finishFullScreenRestore()
         onClose?(self)
         cancelWorkspaceJobs()
         root = nil

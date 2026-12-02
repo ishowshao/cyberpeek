@@ -933,6 +933,11 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(original.side.view.frame.width, 365, accuracy: 1)
 
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "windowLayout")
+        let v019 = try JSONDecoder().decode(WorkspaceSession.self, from: JSONSerialization.data(withJSONObject: json))
+        reopened.window.center()
+        reopened.restoreSession(v019)
+        XCTAssertEqual(reopened.window.frame, original.window.frame)
         json.removeValue(forKey: "windowFrame")
         json.removeValue(forKey: "sidebarWidth")
         let legacy = try JSONDecoder().decode(WorkspaceSession.self, from: JSONSerialization.data(withJSONObject: json))
@@ -944,6 +949,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(reopened.side.view.frame.width, 290, accuracy: 1)
 
         var oversized = saved
+        oversized.windowLayout = nil
         oversized.sidebarWidth = 2000
         reopened.restoreSession(oversized)
         XCTAssertGreaterThanOrEqual(reopened.body.frame.width, 299)

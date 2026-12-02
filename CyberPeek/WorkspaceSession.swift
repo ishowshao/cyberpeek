@@ -10,6 +10,7 @@ struct WorkspaceSession: Codable {
     let folder: URL
     var tabs: [Tab]
     let selected: Workbench.Target?
+    var windowLayout: WindowLayout?
     var windowFrame: String?
     var sidebarWidth: CGFloat?
 }
@@ -28,14 +29,17 @@ extension Workbench {
             let updated = Dictionary(live.map { ($0.target, $0) }, uniquingKeysWith: { _, latest in latest })
             tabs = waiting.map { updated[$0.target] ?? $0 } + live.filter { !waitingTargets.contains($0.target) }
         }
+        captureWindowLayout()
         return WorkspaceSession(folder: root, tabs: tabs,
                                 selected: activeDocument.flatMap { targets[$0.identity] } ?? restoringSession?.selected,
-                                windowFrame: savedWindowFrame, sidebarWidth: sidebarWidth)
+                                windowLayout: windowLayout, windowFrame: savedWindowFrame, sidebarWidth: sidebarWidth)
     }
 
     func restoreSession(_ session: WorkspaceSession) {
-        if let frame = session.windowFrame { window.setFrame(from: frame) }
-        if let width = session.sidebarWidth { setSidebarWidth(width) }
+        if !restoreWindowLayout(session.windowLayout) {
+            if let frame = session.windowFrame { window.setFrame(from: frame) }
+            if let width = session.sidebarWidth { setSidebarWidth(width) }
+        }
         guard !session.tabs.isEmpty else { return }
         restoringSession = session
         let workspace = projectVersion

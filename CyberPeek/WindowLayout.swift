@@ -194,7 +194,10 @@ extension Workbench {
     func windowDidExitFullScreen(_ notification: Notification) {
         exitingFullScreen = false
         frameBeforeFullScreen = nil
-        if applyAfterFullScreenExit, let screen = window.screen, let display = WindowDisplay(screen) {
+        // AppKit can reinstate the original unconstrained window width on a
+        // smaller desktop. Apply the ordinary frame using this display's bounds.
+        if let screen = window.screen, let display = WindowDisplay(screen),
+           applyAfterFullScreenExit || windowLayout.displays[display.id] != nil {
             applyNormalFrame(on: display)
         }
         applyAfterFullScreenExit = false

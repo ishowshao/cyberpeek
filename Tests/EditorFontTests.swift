@@ -9,7 +9,7 @@ final class EditorFontTests: XCTestCase {
         let settings = EditorFontSettings(defaults: defaults)
         let menu = NSMenu()
         settings.addMenuItems(to: menu)
-        let sizes = try XCTUnwrap(menu.item(withTitle: "编辑器字号")?.submenu)
+        let sizes = try XCTUnwrap(menu.item(withTitle: tr("Editor Font Size"))?.submenu)
 
         func choose(_ size: Int) throws {
             let index = sizes.indexOfItem(withTag: size)
@@ -37,10 +37,10 @@ final class EditorFontTests: XCTestCase {
         XCTAssertEqual(settings.fonts.size, 20)
         try choose(32)
         menu.update()
-        XCTAssertFalse(try XCTUnwrap(menu.item(withTitle: "放大字号")).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(menu.item(withTitle: tr("Increase Font Size"))).isEnabled)
         try choose(9)
         menu.update()
-        XCTAssertFalse(try XCTUnwrap(menu.item(withTitle: "缩小字号")).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(menu.item(withTitle: tr("Decrease Font Size"))).isEnabled)
         try press("0", code: 29)
         XCTAssertEqual(settings.fonts.size, 24)
     }

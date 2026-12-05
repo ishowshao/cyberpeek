@@ -21,7 +21,7 @@ final class ImagePreviewTests: XCTestCase {
         let editor = try XCTUnwrap(bench.current)
         XCTAssertTrue(editor.view.superview === bench.editorHost)
         XCTAssertFalse(bench.previewButton.isHidden)
-        XCTAssertEqual(bench.previewButton.toolTip, "预览 SVG")
+        XCTAssertEqual(bench.previewButton.toolTip, tr("Preview SVG"))
         let range = (original as NSString).range(of: "red")
         editor.text.insertText("blue", replacementRange: range)
         let selection = NSRange(location: range.location, length: 4)
@@ -39,7 +39,7 @@ final class ImagePreviewTests: XCTestCase {
         XCTAssertEqual(bench.documents.count, 1)
         XCTAssertTrue(bench.imagePreview === bench.window.firstResponder)
         XCTAssertTrue(editor.dirty)
-        XCTAssertEqual(bench.previewButton.toolTip, "查看 SVG 源代码")
+        XCTAssertEqual(bench.previewButton.toolTip, tr("View SVG Source"))
         bench.previewButton.performClick(nil)
         XCTAssertTrue(bench.current === editor && editor.text === bench.window.firstResponder)
         XCTAssertEqual(editor.text.selectedRange(), selection)
@@ -136,7 +136,7 @@ final class ImagePreviewTests: XCTestCase {
         until { bench.current?.url == url }
         let editor = try XCTUnwrap(bench.current)
         bench.previewButton.performClick(nil)
-        until { bench.imagePreview.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("无法预览") } }
+        until { bench.imagePreview.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(tr("Couldn’t preview this SVG. Check its source.")) } }
         XCTAssertNil(bench.window.attachedSheet)
         bench.previewButton.performClick(nil)
         let fixed = #"<?xml version="1.0" encoding="UTF-16"?><svg xmlns="http://www.w3.org/2000/svg" width="18" height="12"/>"#

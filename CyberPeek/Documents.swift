@@ -3,7 +3,7 @@ import AppKit
 class DocumentTab: NSObject {
     let url: URL
     let identity: String
-    let title: String
+    var title: String
     var pinned = false
     var dirty = false
 
@@ -21,19 +21,28 @@ enum OpenedContent {
 
 struct DocumentRequest {
     let target: Workbench.Target
-    let id: String, url: URL, change: Change?, title: String
+    let id: String, url: URL, change: Change?
+
+    var title: String { Self.title(for: target, url: url) }
+
+    static func title(for target: Workbench.Target, url: URL) -> String {
+        switch target {
+        case .file: return url.lastPathComponent
+        case let .patch(_, change): return "\(url.lastPathComponent) (\(change.area.title))"
+        case let .blob(_, revision, _):
+            return "\(url.lastPathComponent) (\(revision.isEmpty ? tr("Index") : String(revision.prefix(7))))"
+        }
+    }
 
     init(_ target: Workbench.Target) {
         self.target = target
         switch target {
         case let .file(file):
-            url = file.resolvingSymlinksInPath().standardizedFileURL; id = "file|" + url.path; change = nil; title = url.lastPathComponent
+            url = file.resolvingSymlinksInPath().standardizedFileURL; id = "file|" + url.path; change = nil
         case let .patch(repo,c):
             url = repo.appendingPathComponent(c.path); id = "diff|\(repo.path)|\(c.area)|\(c.revision ?? "")|\(c.path)"; change = c
-            title = "\(url.lastPathComponent) (\(c.area.rawValue))"
         case let .blob(repo,rev,path):
             url = repo.appendingPathComponent(path); id = "blob|\(repo.path)|\(rev)|\(path)"; change = nil
-            title = "\(url.lastPathComponent) (\(rev.isEmpty ? "暂存区" : String(rev.prefix(7))))"
         }
     }
 
@@ -108,7 +117,7 @@ extension Workbench {
             activate(old); refreshSelectedDocument(); completion?(); return
         }
         pendingOpen = target
-        statusMessage.stringValue = "正在打开…"
+        statusMessage.stringValue = tr("Opening…")
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try request.read() }
             DispatchQueue.main.async {
@@ -136,9 +145,10 @@ extension Workbench {
     func makeDocument(_ request: DocumentRequest, content: OpenedContent) -> DocumentTab {
         switch content {
         case let .text(source, disk):
-            let text = request.change != nil && source.isEmpty ? "没有文本差异" : source
+            let text = request.change != nil && source.isEmpty ? tr("No text differences") : source
             let editor = Editor(url: request.url, identity: request.id, title: request.title, source: text,
                                 disk: disk, change: request.change, patch: request.change != nil)
+            editor.showingEmptyDiff = request.change != nil && source.isEmpty
             wire(editor)
             return editor
         case let .image(image, version):
@@ -169,11 +179,7 @@ extension Workbench {
         crumbBar.isHidden = doc == nil
         let editor = current
         let previewingSVG = editor?.showsSVGPreview == true
-        previewButton.isHidden = editor?.supportsSVGPreview != true
-        previewButton.image = symbol(previewingSVG ? "chevron.left.forwardslash.chevron.right" : "eye", size: 13)
-        let action = previewingSVG ? "查看 SVG 源代码" : "预览 SVG"
-        previewButton.toolTip = action
-        previewButton.setAccessibilityLabel(action)
+        updatePreviewButton()
         if let url = breadcrumbURL, let root {
             let path = workspaceRelativePath(of: url, from: root)
             crumb.stringValue = path.components(separatedBy: "/").joined(separator: "    ›    ") + (editor?.isPatch == true ? "    ›    Diff" : "")
@@ -197,6 +203,15 @@ extension Workbench {
         refreshLineChanges()
         if let doc, explorerReveal != .preserve { side.reveal(doc.url, centerSelectedRow: explorerReveal == .center) }
     }
+    func updatePreviewButton() {
+        let editor = current
+        let previewingSVG = editor?.showsSVGPreview == true
+        previewButton.isHidden = editor?.supportsSVGPreview != true
+        previewButton.image = symbol(previewingSVG ? "chevron.left.forwardslash.chevron.right" : "eye", size: 13)
+        let action = previewingSVG ? tr("View SVG Source") : tr("Preview SVG")
+        previewButton.toolTip = action
+        previewButton.setAccessibilityLabel(action)
+    }
     var breadcrumbURL: URL? {
         guard let activeDocument else { return nil }
         if case let .file(openedURL)? = targets[activeDocument.identity] { return openedURL }
@@ -206,7 +221,7 @@ extension Workbench {
         guard let root else { return }
         let path = workspaceRelativePath(of: url, from: root)
         pathPasteboard.clearContents()
-        if pathPasteboard.setString(path, forType: .string) { statusMessage.stringValue = "已复制相对路径" }
+        if pathPasteboard.setString(path, forType: .string) { statusMessage.stringValue = tr("Relative path copied") }
     }
     func updateTabs() {
         tabs.arrangedSubviews.forEach { tabs.removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -226,7 +241,7 @@ extension Workbench {
             let font = NSFont.systemFont(ofSize:12)
             button.font = doc.pinned ? font : NSFontManager.shared.convert(font,toHaveTrait:.italicFontMask)
             button.contentTintColor = selected ? Palette.text : Palette.muted
-            let close = ActionButton(icon:doc.dirty ? "circle.fill" : "xmark",tip:"关闭 \(doc.title)",size:doc.dirty ? 7 : 9) { [weak self,weak doc] in
+            let close = ActionButton(icon:doc.dirty ? "circle.fill" : "xmark",tip:tr("Close %@", doc.title),size:doc.dirty ? 7 : 9) { [weak self,weak doc] in
                 if let doc { self?.close(doc) }
             }
             let row = stack([button,close],spacing:9)
@@ -256,10 +271,10 @@ extension Workbench {
             conflictBar.isHidden = true; position.stringValue = ""; format.stringValue = ""; return
         }
         conflictBar.isHidden = !doc.conflict
-        position.stringValue = doc.showsSVGPreview ? "" : "行 \(doc.cursor.line)，列 \(doc.cursor.column)"
+        position.stringValue = doc.showsSVGPreview ? "" : tr("Line %ld, Column %ld", doc.cursor.line, doc.cursor.column)
         let encoding = doc.base?.encoding
         let codec = encoding == .utf16LittleEndian ? "UTF-16 LE" : encoding == .utf16BigEndian ? "UTF-16 BE" : "UTF-8"
-        format.stringValue = (doc.base == nil ? "只读" : "\(codec)     \(doc.base?.crlf == true ? "CRLF" : "LF")") + "     " + (doc.isPatch ? "Diff" : doc.url.pathExtension.uppercased())
+        format.stringValue = (doc.base == nil ? tr("Read-only") : "\(codec)     \(doc.base?.crlf == true ? "CRLF" : "LF")") + "     " + (doc.isPatch ? "Diff" : doc.url.pathExtension.uppercased())
     }
     func close(_ doc: DocumentTab) {
         guard confirmClosing(doc) else { return }
@@ -294,7 +309,7 @@ extension Workbench {
         guard tabs.allSatisfy(confirmClosing) else { return }
         do {
             let type = try FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType
-            guard type == .typeRegular || type == .typeSymbolicLink else { throw CyberPeekError("请选择要移到废纸篓的文件。") }
+            guard type == .typeRegular || type == .typeSymbolicLink else { throw CyberPeekError(tr("Select a file to move to the Trash.")) }
             let remainingBack = back.filter { !usesFile($0.target) }
             let remainingForward = forward.filter { !usesFile($0.target) }
             let cancelOpen = pendingOpen.map(usesFile) == true
@@ -303,7 +318,7 @@ extension Workbench {
             back = remainingBack
             forward = remainingForward
             tabs.forEach(removeTab)
-            statusMessage.stringValue = "已将“\(file.lastPathComponent)”移到废纸篓"
+            statusMessage.stringValue = tr("Moved “%@” to the Trash", file.lastPathComponent)
             refresh(changedPaths: [file.path])
         } catch {
             alert(error.localizedDescription)
@@ -311,8 +326,8 @@ extension Workbench {
     }
     func confirmClosing(_ tab: DocumentTab) -> Bool {
         guard let doc = tab as? Editor, doc.dirty else { return true }
-        let alert = NSAlert(); alert.messageText = "保存对 \(doc.title) 的修改？"
-        alert.addButton(withTitle:"保存"); alert.addButton(withTitle:"取消"); alert.addButton(withTitle:"放弃修改")
+        let alert = NSAlert(); alert.messageText = tr("Save changes to %@?", doc.title)
+        alert.addButton(withTitle:tr("Save")); alert.addButton(withTitle:tr("Cancel")); alert.addButton(withTitle:tr("Discard Changes"))
         switch alert.runModal() {
         case .alertFirstButtonReturn: do { try doc.save(); return true } catch { self.alert(error.localizedDescription); return false }
         case .alertThirdButtonReturn: return true
@@ -321,11 +336,12 @@ extension Workbench {
     }
     func save() {
         guard let current, current.dirty else { return }
-        do { try current.save(); statusMessage.stringValue = "已保存" }
+        do { try current.save(); statusMessage.stringValue = tr("Saved") }
         catch { updateStatus(); if current.conflict { compareConflict() } else { alert(error.localizedDescription) } }
     }
     func alert(_ message: String) {
         let panel = NSAlert(); panel.messageText = message
+        panel.addButton(withTitle: tr("OK"))
         if window.attachedSheet == nil { panel.beginSheetModal(for:window,completionHandler:nil) }
         else { statusMessage.stringValue = message }
     }
@@ -335,7 +351,7 @@ extension Workbench {
         DispatchQueue.global(qos:.utility).async {
             let result = try? GitState(repo:repo).diff(change)
             DispatchQueue.main.async {
-                if self.current === doc, self.loadVersion == token, let result, doc.text.string != result { doc.replace(result) }
+                if self.current === doc, self.loadVersion == token, let result { doc.setPatch(result) }
             }
         }
     }
@@ -373,7 +389,8 @@ extension Workbench {
     func saveCopy() {
         guard let doc = current, let base = doc.base else { return }
         let panel = NSSavePanel()
-        let filename = doc.url.deletingPathExtension().lastPathComponent + " 副本"
+        panel.prompt = tr("Save")
+        let filename = doc.url.deletingPathExtension().lastPathComponent + tr(" copy")
         panel.nameFieldStringValue = doc.url.pathExtension.isEmpty ? filename : filename + "." + doc.url.pathExtension
         panel.directoryURL = doc.url.deletingLastPathComponent()
         panel.beginSheetModal(for:window) { result in
@@ -381,7 +398,7 @@ extension Workbench {
             do {
                 let data = try base.encoded(doc.text.string)
                 try data.write(to:target,options:.atomic)
-                self.statusMessage.stringValue = "已保存副本"
+                self.statusMessage.stringValue = tr("Copy saved")
             } catch { self.alert(error.localizedDescription) }
         }
     }
@@ -389,9 +406,9 @@ extension Workbench {
         guard let doc = current, let base = doc.base else { return }
         guard FileManager.default.fileExists(atPath:doc.url.path) else {
             let panel = NSAlert()
-            panel.messageText = "磁盘上的文件已移除"
-            panel.informativeText = "编辑器仍保留当前内容，可以将它保存为副本。"
-            panel.addButton(withTitle:"保存副本…"); panel.addButton(withTitle:"继续查看")
+            panel.messageText = tr("File Removed from Disk")
+            panel.informativeText = tr("Your edits are still in the editor. You can save them as a copy.")
+            panel.addButton(withTitle:tr("Save a Copy…")); panel.addButton(withTitle:tr("Keep Viewing"))
             panel.beginSheetModal(for:window) { if $0 == .alertFirstButtonReturn { self.saveCopy() } }
             return
         }
@@ -403,11 +420,11 @@ extension Workbench {
             try disk.text.write(to:directory.appendingPathComponent("disk"),atomically:true,encoding:.utf8)
             try doc.text.string.write(to:directory.appendingPathComponent("editor"),atomically:true,encoding:.utf8)
             let diff = try ShellJob().run(Tools.git,["diff","--no-index","--no-color","--no-ext-diff","--","disk","editor"],in:directory,success:[0,1])
-            let panel = NSAlert(); panel.messageText = "比较 \(doc.title)"
-            panel.informativeText = "红色为磁盘版本，绿色为编辑器版本。"
+            let panel = NSAlert(); panel.messageText = tr("Compare %@", doc.title)
+            panel.informativeText = tr("Red shows the version on disk. Green shows your edits.")
             let preview = Editor(url:doc.url,identity:"compare",title:"",source:String(decoding:diff,as:UTF8.self),patch:true)
             preview.view.frame.size = NSSize(width:640,height:350); panel.accessoryView = preview.view
-            panel.addButton(withTitle:"继续编辑"); panel.addButton(withTitle:"载入磁盘版本"); panel.addButton(withTitle:"保存我的版本")
+            panel.addButton(withTitle:tr("Keep Editing")); panel.addButton(withTitle:tr("Load Disk Version")); panel.addButton(withTitle:tr("Save My Version"))
             panel.beginSheetModal(for:window) { result in
                 _ = preview
                 switch result {

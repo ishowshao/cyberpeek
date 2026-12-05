@@ -32,8 +32,8 @@ final class GitLineTests: XCTestCase {
         waitFor { bench.current?.lineChanges.hunks.count == 6 }
         let editor = try XCTUnwrap(bench.current)
         let buttons = bench.crumbBar.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }
-        let down = try XCTUnwrap(buttons.first { $0.toolTip == "下一个 Git 变更" })
-        let up = try XCTUnwrap(buttons.first { $0.toolTip == "上一个 Git 变更" })
+        let down = try XCTUnwrap(buttons.first { $0.toolTip == tr("Next Git Change") })
+        let up = try XCTUnwrap(buttons.first { $0.toolTip == tr("Previous Git Change") })
         XCTAssertTrue(down.isEnabled && up.isEnabled)
         let downFrame = down.convert(down.bounds, to: bench.crumbBar)
         XCTAssertEqual(bench.crumbBar.bounds.maxX - downFrame.maxX, 6, accuracy: 1)

@@ -1,6 +1,21 @@
 import AppKit
 
-enum Section: String { case files = "资源管理器", search = "搜索", git = "源代码管理" }
+enum Section: String { case files = "Explorer", search = "Search", git = "Source Control" }
+
+enum SearchStatus {
+    case idle, searching, matches(Int), error(String)
+
+    var title: String {
+        switch self {
+        case .idle: return ""
+        case .searching: return tr("Searching…")
+        case .matches(1200): return tr("Showing the first 1200 matches")
+        case .matches(1): return tr("1 match")
+        case let .matches(count): return tr("%ld matches", count)
+        case let .error(message): return message
+        }
+    }
+}
 
 final class SideNode {
     enum Role {
@@ -35,7 +50,7 @@ final class SideNode {
             if let changes = tree?.untrackedChildren[url.path] {
                 children = Self.changeNodes(changes, repo: repo, shortNames: true, parentKey: key)
             } else {
-                children = [SideNode("正在读取…", key + "|loading", .message)]
+                children = [SideNode(tr("Loading…"), key + "|loading", .message)]
             }
             return children ?? []
         case let .changeRange(repo, changes, range, shortNames):
@@ -143,26 +158,26 @@ private final class FileOutline: NSOutlineView {
         default: return nil
         }
         let menu = NSMenu()
-        let item = menu.addItem(withTitle: "复制相对路径", action: #selector(copyPath(_:)), keyEquivalent: "")
+        let item = menu.addItem(withTitle: tr("Copy Relative Path"), action: #selector(copyPath(_:)), keyEquivalent: "")
         item.target = self
         item.image = symbol("doc.on.doc", size: 13)
         item.representedObject = url
         // Git also supplies rows for files and directories that no longer exist on disk.
         if (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil {
             if case .directory = node.role {
-                let find = menu.addItem(withTitle: "在此文件夹中搜索", action: #selector(searchFolder(_:)), keyEquivalent: "")
+                let find = menu.addItem(withTitle: tr("Find in This Folder"), action: #selector(searchFolder(_:)), keyEquivalent: "")
                 find.target = self
                 find.image = symbol("magnifyingglass", size: 13)
                 find.representedObject = url
             }
-            let reveal = menu.addItem(withTitle: "在 Finder 中显示", action: #selector(revealInFinder(_:)), keyEquivalent: "")
+            let reveal = menu.addItem(withTitle: tr("Reveal in Finder"), action: #selector(revealInFinder(_:)), keyEquivalent: "")
             reveal.target = self
             reveal.image = symbol("magnifyingglass", size: 13)
             reveal.representedObject = url
         }
         if case .file(_, deletion: nil) = node.role {
             menu.addItem(.separator())
-            let trash = menu.addItem(withTitle: "移到废纸篓", action: #selector(trashFile(_:)), keyEquivalent: "")
+            let trash = menu.addItem(withTitle: tr("Move to Trash"), action: #selector(trashFile(_:)), keyEquivalent: "")
             trash.target = self
             trash.image = symbol("trash", size: 13)
             trash.representedObject = url
@@ -201,7 +216,7 @@ private struct FileBadge: Equatable {
         if let changes = tree.changes[node.key], let last = changes.last {
             text = changes.map(\.flag).joined()
             fontSize = 10
-            toolTip = ([node.name] + changes.map { "\($0.area.rawValue) \($0.flag)" }).joined(separator: " · ")
+            toolTip = ([node.name] + changes.map { "\($0.area.title) \($0.flag)" }).joined(separator: " · ")
             switch last.flag {
             case "A": color = Palette.green
             case "U": color = last.area == .untracked ? Palette.green : Palette.red
@@ -213,7 +228,7 @@ private struct FileBadge: Equatable {
             text = "•"
             fontSize = 19 // The system font's bullet is 4 points across at this size.
             color = Palette.blue
-            toolTip = "\(node.name) · 包含 Git 变更"
+            toolTip = tr("%@ · Contains Git changes", node.name)
         }
     }
 }
@@ -225,7 +240,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         didSet { outline.onSearchFolder = onSearchFolder }
     }
     private let outline = FileOutline()
-    let header = label("资源管理器", 12, weight: .semibold), count = label("",10,color: Palette.muted)
+    let header = label(tr("Explorer"), 12, weight: .semibold), count = label("",10,color: Palette.muted)
     var onOpen: ((SideNode, Bool) -> Void)?
     var onCopyRelativePath: ((URL) -> Void)? {
         didSet { outline.onCopyRelativePath = onCopyRelativePath }
@@ -241,10 +256,11 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private(set) var section = Section.files
     var folder: URL?
     var git: WorkspaceGit?
-    var gitMessage = "正在读取仓库…"
+    var gitMessage: String?
     var hits: [SearchHit] = []
-    var searchInfo = "" {
-        didSet { if section == .search && oldValue != searchInfo { updateSearchInfo() } }
+    var searchInfo: String { searchStatus.title }
+    var searchStatus = SearchStatus.idle {
+        didSet { if section == .search { updateSearchInfo() } }
     }
     private func updateSearchInfo() {
         count.stringValue = searchInfo.components(separatedBy: .newlines).last ?? searchInfo
@@ -257,14 +273,14 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private var reloading = false
     private var commitCache: [String:[SideNode]] = [:]
     private let controls = NSView()
-    private lazy var collapseButton = ActionButton(icon: "rectangle.stack.badge.minus", tip: "折叠所有文件夹") { [weak self] in
+    private lazy var collapseButton = ActionButton(icon: "rectangle.stack.badge.minus", tipKey: "Collapse All Folders") { [weak self] in
         self?.collapseFolders()
     }
     override init() {
         super.init()
         view.fill(Palette.sidebar)
-        let refresh = ActionButton(icon: "arrow.clockwise", tip: "刷新") { [weak self] in self?.onRefresh?() }
-        let folderButton = ActionButton(icon: "folder.badge.plus", tip: "打开文件夹…") { [weak self] in self?.onFolder?() }
+        let refresh = ActionButton(icon: "arrow.clockwise", tipKey: "Refresh") { [weak self] in self?.onRefresh?() }
+        let folderButton = ActionButton(icon: "folder.badge.plus", tipKey: "Open Folder…") { [weak self] in self?.onFolder?() }
         collapseButton.isHidden = true
         let heading = stack([header, NSView(), folderButton, refresh, collapseButton], spacing: 9)
         controls.place(heading, inset: 9)
@@ -287,15 +303,25 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         for child in [controls,searchBox,scroller,foot] { child.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
         searchBox.isHidden = true
     }
+    func languageChanged() {
+        header.stringValue = tr(section.rawValue)
+        switch section {
+        case .files:
+            let rows = outline.rows(in: outline.visibleRect)
+            if rows.length > 0 { outline.reloadData(forRowIndexes: IndexSet(integersIn: rows.location..<NSMaxRange(rows)), columnIndexes: [0]) }
+        case .search: updateSearchInfo()
+        case .git: reload()
+        }
+    }
     func reset(_ url: URL) {
-        folder = url; git = nil; gitMessage = "正在读取仓库…"; searchBox.reset(); hits = []; searchInfo = ""
+        folder = url; git = nil; gitMessage = nil; searchBox.reset(); hits = []; searchStatus = .idle
         states = [:]; gitExpansion = [:]; roots = []; commitCache = [:]
         switchTo(.files)
     }
     func switchTo(_ next: Section) {
         if section == .git && next == .git { return }
         remember()
-        section = next; roots = []; header.stringValue = section.rawValue
+        section = next; roots = []; header.stringValue = tr(section.rawValue)
         count.toolTip = nil
         searchBox.isHidden = section != .search
         collapseButton.isHidden = section != .files || folder == nil
@@ -588,7 +614,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private var previousSearchGroups = Set<String>()
     private func gitRoots() -> [SideNode] {
         count.stringValue = ""
-        guard let git, let folder else { return [SideNode(gitMessage, "git-message", .message)] }
+        guard let git, let folder else { return [SideNode(gitMessage ?? tr("Loading repositories…"), "git-message", .message)] }
         var nodes = [SideNode]()
         for state in git.repositories {
             let groups = gitGroups(for: state)
@@ -601,7 +627,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
             }
         }
         for error in git.errors { nodes.append(SideNode(error, error, .message)) }
-        return nodes.isEmpty ? [SideNode("当前文件夹没有 Git 仓库", "git-message", .message)] : nodes
+        return nodes.isEmpty ? [SideNode(tr("No Git repositories in this folder"), "git-message", .message)] : nodes
     }
 
     private func gitGroups(for state: GitState) -> [SideNode] {
@@ -610,18 +636,19 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         for area in [Change.Area.staged, .working, .untracked] {
             let changes = state.changes.filter { $0.area == area }
             if !changes.isEmpty {
-                let unit = changes.contains(where: \.isUntrackedDirectory) ? " 项" : ""
-                groups.append(SideNode("\(area.rawValue)  ·  \(changes.count)\(unit)", "\(repo.path)|\(area.rawValue)", .group,
+                let count = changes.contains(where: \.isUntrackedDirectory)
+                    ? (changes.count == 1 ? tr("1 item") : tr("%ld items", changes.count)) : String(changes.count)
+                groups.append(SideNode("\(area.title)  ·  \(count)", "\(repo.path)|\(area.rawValue)", .group,
                                        children: SideNode.changeNodes(changes, repo: repo)))
             }
         }
-        if state.changes.isEmpty { groups.append(SideNode("工作区干净", "\(repo.path)|clean", .message)) }
+        if state.changes.isEmpty { groups.append(SideNode(tr("Working tree clean"), "\(repo.path)|clean", .message)) }
         if !state.commits.isEmpty {
             let commits = state.commits.map { commit in
                 let key = "\(repo.path)|\(commit.id)"
                 return SideNode(commit.title, key, .commit(repo, commit), children: commitCache[key])
             }
-            groups.append(SideNode("最近提交", "\(repo.path)|history", .group, children: commits))
+            groups.append(SideNode(tr("Recent Commits"), "\(repo.path)|history", .group, children: commits))
         }
         return groups
     }

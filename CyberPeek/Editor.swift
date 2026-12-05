@@ -13,7 +13,7 @@ struct DiskText {
         bom = detected?.0 ?? Data()
         encoding = detected?.1 ?? .utf8
         guard let string = String(data: data.dropFirst(bom.count), encoding: encoding), !string.utf8.contains(0) else {
-            throw CyberPeekError("这个文件是二进制文件，或使用了暂不支持的文本编码。")
+            throw CyberPeekError(tr("This is a binary file or uses an unsupported text encoding."))
         }
         let normalized = string.replacingOccurrences(of: "\r\n", with: "\n")
         crlf = string.contains("\r\n") && !string.replacingOccurrences(of: "\r\n", with: "").contains("\n")
@@ -22,12 +22,12 @@ struct DiskText {
     }
     static func read(_ url: URL) throws -> DiskText {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values.isRegularFile == true, (values.fileSize ?? 0) <= 32 * 1024 * 1024 else { throw CyberPeekError("当前支持打开最大 32 MiB 的普通文本文件。") }
+        guard values.isRegularFile == true, (values.fileSize ?? 0) <= 32 * 1024 * 1024 else { throw CyberPeekError(tr("Choose a regular text file no larger than 32 MiB.")) }
         return try DiskText(Data(contentsOf: url))
     }
     func encoded(_ edited: String) throws -> Data {
         let content = crlf ? edited.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n") : edited
-        guard let data = content.data(using: encoding) else { throw CyberPeekError("文本编码失败。") }
+        guard let data = content.data(using: encoding) else { throw CyberPeekError(tr("Couldn’t encode the text.")) }
         return bom + data
     }
 }
@@ -171,7 +171,7 @@ private final class EditorLineBackground: NSView, NSViewToolTipOwner {
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        toolTipCounts[tag].map { "此处删除了 \($0) 行" } ?? ""
+        toolTipCounts[tag].map { $0 == 1 ? tr("1 line deleted here") : tr("%ld lines deleted here", $0) } ?? ""
     }
 }
 
@@ -275,6 +275,14 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         let digits = max(4, String(lineStarts.count).count)
         let width = ("0" as NSString).size(withAttributes: [.font: fontSettings.fonts.lineNumber]).width
         gutterWidth.constant = max(54, ceil(CGFloat(digits) * width) + 18)
+    }
+
+    var showingEmptyDiff = false
+
+    func setPatch(_ patch: String) {
+        showingEmptyDiff = patch.isEmpty
+        let display = showingEmptyDiff ? tr("No text differences") : patch
+        if text.string != display { replace(display) }
     }
 
     func replace(_ source: String) {
@@ -544,7 +552,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
             do {
                 guard let current = try? Data(contentsOf: target), current == base.data else {
                     self.conflict = true
-                    throw CyberPeekError("磁盘文件已经改变。请先比较两个版本。")
+                    throw CyberPeekError(tr("The file changed on disk. Compare the two versions before saving."))
                 }
                 try output.write(to: target, options: .atomic)
             } catch { writeError = error }

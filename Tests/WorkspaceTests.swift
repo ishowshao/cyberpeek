@@ -29,7 +29,7 @@ final class WorkspaceTests: XCTestCase {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, line: line)
         }
-        waitFor { bench.side.searchInfo == "1 个匹配" }
+        waitFor { bench.side.searchInfo == tr("1 match") }
         let outline = try XCTUnwrap(descendants(NSOutlineView.self, of: bench.side.view).first)
         let group = try XCTUnwrap(outline.item(atRow: 0) as? SideNode)
         outline.collapseItem(group)
@@ -43,7 +43,7 @@ final class WorkspaceTests: XCTestCase {
         let inFlight = bench.queryJob
         bench.refresh(changedPaths: [second.path])
         XCTAssertTrue(bench.queryJob === inFlight)
-        XCTAssertEqual(bench.side.searchInfo, "1 个匹配")
+        XCTAssertEqual(bench.side.searchInfo, tr("1 match"))
         XCTAssertTrue(outline.item(atRow: 0) as? SideNode === group)
         waitFor { bench.queryJob == nil }
         XCTAssertEqual(bench.queryVersion, originalVersion + 2)
@@ -53,7 +53,7 @@ final class WorkspaceTests: XCTestCase {
         try "needle".write(to: second, atomically: true, encoding: .utf8)
         bench.refresh(changedPaths: [second.path])
         XCTAssertEqual(bench.side.hits.map(\.path), ["a.txt"])
-        waitFor { bench.side.searchInfo == "2 个匹配" }
+        waitFor { bench.side.searchInfo == tr("%ld matches", 2) }
         XCTAssertEqual(Set(bench.side.hits.map(\.path)), ["a.txt", "b.txt"])
         XCTAssertTrue(outline.item(atRow: outline.selectedRow) as? SideNode === group)
         XCTAssertFalse(outline.isItemExpanded(group))
@@ -62,7 +62,7 @@ final class WorkspaceTests: XCTestCase {
         let retainedHit = try XCTUnwrap(outline.item(atRow: 2) as? SideNode)
         try "needle\nneedle".write(to: second, atomically: true, encoding: .utf8)
         bench.refresh(changedPaths: [second.path])
-        waitFor { bench.side.searchInfo == "3 个匹配" }
+        waitFor { bench.side.searchInfo == tr("%ld matches", 3) }
         XCTAssertTrue(outline.item(atRow: 2) as? SideNode === retainedHit)
         try FileManager.default.removeItem(at: first)
         bench.refresh(changedPaths: [first.path])
@@ -71,7 +71,7 @@ final class WorkspaceTests: XCTestCase {
         bench.refresh(changedPaths: [second.path])
         bench.side.query.stringValue = "absent"
         bench.search("absent")
-        waitFor { bench.side.searchInfo == "0 个匹配" }
+        waitFor { bench.side.searchInfo == tr("%ld matches", 0) }
         XCTAssertTrue(bench.side.hits.isEmpty)
     }
 
@@ -190,27 +190,27 @@ final class WorkspaceTests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, line: line)
         }
-        try click("搜索范围")
-        try click("搜索 .md 文件")
-        try click("搜索 .py 文件")
-        try click("全词匹配")
+        try click(tr("Search Scope"))
+        try click(tr("Search %@ files", ".md"))
+        try click(tr("Search %@ files", ".py"))
+        try click(tr("Match Whole Word"))
         edit(panel.query, "needle")
         waitForHits(["a.md", "b.py"])
         let fields = descendants(NSTextField.self, of: panel)
-        let types = try XCTUnwrap(fields.first { $0.accessibilityLabel() == "文件扩展名" })
+        let types = try XCTUnwrap(fields.first { $0.accessibilityLabel() == tr("File Extensions") })
         edit(types, ".PY/.ts, *.rs .py")
         XCTAssertEqual(panel.options.extensions, ["py", "ts", "rs"])
-        let exclude = try XCTUnwrap(fields.first { $0.accessibilityLabel() == "排除文件" })
+        let exclude = try XCTUnwrap(fields.first { $0.accessibilityLabel() == tr("Files to Exclude") })
         edit(exclude, "*.ts; *.md")
-        let include = try XCTUnwrap(fields.first { $0.accessibilityLabel() == "包含文件" })
+        let include = try XCTUnwrap(fields.first { $0.accessibilityLabel() == tr("Files to Include") })
         edit(include, "{b,c}.*; *.rs")
-        try click("搜索范围")
+        try click(tr("Search Scope"))
         waitForHits(["b.py", "d.rs"])
-        XCTAssertTrue(fields.contains { $0.stringValue.contains("排除 *.ts") && !$0.isHiddenOrHasHiddenAncestor })
+        XCTAssertTrue(fields.contains { $0.stringValue.contains(tr("Exclude %@", "*.ts")) && !$0.isHiddenOrHasHiddenAncestor })
         try "nothing".write(to: root.appendingPathComponent("d.rs"), atomically: true, encoding: .utf8)
         bench.refresh(changedPaths: [root.appendingPathComponent("d.rs").path])
         waitForHits(["b.py"])
-        try click("清除搜索范围")
+        try click(tr("Clear Search Scope"))
         waitForHits(["a.md", "b.py", "c.ts"])
         XCTAssertTrue(panel.options.wholeWord)
         bench.openFolder(try makeTestWorkspace(), remember: false)
@@ -368,7 +368,7 @@ final class WorkspaceTests: XCTestCase {
         let side = Sidebar()
         side.reset(root)
         let outline = try XCTUnwrap(descendants(NSOutlineView.self, of: side.view).first)
-        let button = try XCTUnwrap(descendants(NSButton.self, of: side.view).first { $0.toolTip == "折叠所有文件夹" })
+        let button = try XCTUnwrap(descendants(NSButton.self, of: side.view).first { $0.toolTip == tr("Collapse All Folders") })
         func visible() -> [SideNode] {
             (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? SideNode }
         }
@@ -713,7 +713,7 @@ final class WorkspaceTests: XCTestCase {
             return try XCTUnwrap(outline.menu(for: event))
         }
         let subMenu = try menu(subfolder.lastPathComponent)
-        let inFolder = try XCTUnwrap(subMenu.item(withTitle: "在此文件夹中搜索"))
+        let inFolder = try XCTUnwrap(subMenu.item(withTitle: tr("Find in This Folder")))
         bench.side.query.stringValue = "one"
         subMenu.performActionForItem(at: subMenu.index(of: inFolder))
         XCTAssertEqual(bench.side.section, .search)
@@ -721,25 +721,25 @@ final class WorkspaceTests: XCTestCase {
         waitFor { bench.side.hits.map(\.path) == ["Docs [v2]/inside.md"] }
         bench.selectSection(.files)
         let folderMenu = try menu(repo.lastPathComponent)
-        let searchFolder = try XCTUnwrap(folderMenu.item(withTitle: "在此文件夹中搜索"))
+        let searchFolder = try XCTUnwrap(folderMenu.item(withTitle: tr("Find in This Folder")))
         folderMenu.performActionForItem(at: folderMenu.index(of: searchFolder))
         XCTAssertEqual(bench.side.section, .search)
         XCTAssertNil(bench.side.searchBox.options.directory)
         bench.selectSection(.files)
-        XCTAssertNil(folderMenu.item(withTitle: "移到废纸篓"))
-        XCTAssertEqual((folderMenu.item(withTitle: "在 Finder 中显示")?.representedObject as? URL)?.path, repo.path)
+        XCTAssertNil(folderMenu.item(withTitle: tr("Move to Trash")))
+        XCTAssertEqual((folderMenu.item(withTitle: tr("Reveal in Finder"))?.representedObject as? URL)?.path, repo.path)
         XCTAssertNotEqual(try row(target.lastPathComponent), outline.selectedRow)
         let context = try menu(target.lastPathComponent)
-        XCTAssertEqual((context.item(withTitle: "在 Finder 中显示")?.representedObject as? URL)?.path, target.path)
-        let trash = try XCTUnwrap(context.item(withTitle: "移到废纸篓"))
+        XCTAssertEqual((context.item(withTitle: tr("Reveal in Finder"))?.representedObject as? URL)?.path, target.path)
+        let trash = try XCTUnwrap(context.item(withTitle: tr("Move to Trash")))
         context.performActionForItem(at: context.index(of: trash))
         XCTAssertEqual(try String(contentsOf: trashed, encoding: .utf8), "one")
         XCTAssertEqual(bench.documents.map(\.url), [keep])
         XCTAssertTrue(bench.back.isEmpty)
         waitFor { bench.side.git?.fileTree.changes[target.path]?.last?.flag == "D" }
         let deletedMenu = try menu(target.lastPathComponent)
-        XCTAssertNil(deletedMenu.item(withTitle: "移到废纸篓"))
-        XCTAssertNil(deletedMenu.item(withTitle: "在 Finder 中显示"))
+        XCTAssertNil(deletedMenu.item(withTitle: tr("Move to Trash")))
+        XCTAssertNil(deletedMenu.item(withTitle: tr("Reveal in Finder")))
     }
 
     @MainActor func testTrashPreservesDirtyTabOnCancelOrFailure() throws {

@@ -54,17 +54,17 @@ extension EditorFontSettings: NSMenuItemValidation {
         }
 
         view.addItem(.separator())
-        let sizes = NSMenu(title: "编辑器字号")
+        let sizes = NSMenu(title: tr("Editor Font Size"))
         view.addItem(withTitle: sizes.title, action: nil, keyEquivalent: "").submenu = sizes
         for size in Self.sizes {
             add(to: sizes, "\(size) pt", #selector(selectSize(_:)), tag: size)
         }
-        add(to: view, "放大字号", #selector(stepSize(_:)), key: "+", tag: 1)
-        let equals = add(to: view, "放大字号", #selector(stepSize(_:)), key: "=", tag: 1)
+        add(to: view, tr("Increase Font Size"), #selector(stepSize(_:)), key: "+", tag: 1)
+        let equals = add(to: view, tr("Increase Font Size"), #selector(stepSize(_:)), key: "=", tag: 1)
         equals.isHidden = true
         equals.allowsKeyEquivalentWhenHidden = true
-        add(to: view, "缩小字号", #selector(stepSize(_:)), key: "-", tag: -1)
-        add(to: view, "恢复默认字号", #selector(selectSize(_:)), key: "0", tag: Self.defaultSize)
+        add(to: view, tr("Decrease Font Size"), #selector(stepSize(_:)), key: "-", tag: -1)
+        add(to: view, tr("Reset Font Size"), #selector(selectSize(_:)), key: "0", tag: Self.defaultSize)
     }
 
     @objc private func stepSize(_ item: NSMenuItem) { setSize(fonts.size + item.tag) }

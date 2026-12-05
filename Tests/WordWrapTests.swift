@@ -24,10 +24,10 @@ final class WordWrapTests: XCTestCase {
         }
         let menu = NSMenu()
         settings.addMenuItem(to: menu)
-        let item = try XCTUnwrap(menu.item(withTitle: "自动换行"))
+        let item = try XCTUnwrap(menu.item(withTitle: tr("Word Wrap")))
         let button = bench.wordWrapButton
         let up = try XCTUnwrap((button.superview as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSButton }
-            .first { $0.toolTip == "上一个 Git 变更" })
+            .first { $0.toolTip == tr("Previous Git Change") })
         XCTAssertFalse(settings.isEnabled)
         XCTAssertNotNil(button.image)
         XCTAssertEqual(try rows(), 1)
@@ -71,8 +71,8 @@ final class WordWrapTests: XCTestCase {
         editor.go(1, column: 501, matchLength: 2)
         XCTAssertGreaterThan(clip.bounds.minX, 0)
 
-        let viewMenu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "查看" })
-        let shortcut = try XCTUnwrap(viewMenu.item(withTitle: "自动换行"))
+        let viewMenu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == tr("View") })
+        let shortcut = try XCTUnwrap(viewMenu.item(withTitle: tr("Word Wrap")))
         let originalTarget = shortcut.target
         shortcut.target = settings
         defer { shortcut.target = originalTarget }

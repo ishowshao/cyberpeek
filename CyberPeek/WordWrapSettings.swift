@@ -17,7 +17,7 @@ final class WordWrapSettings: NSObject, NSMenuItemValidation {
     }
 
     func addMenuItem(to menu: NSMenu) {
-        let item = menu.addItem(withTitle: "自动换行", action: #selector(toggle), keyEquivalent: "z")
+        let item = menu.addItem(withTitle: tr("Word Wrap"), action: #selector(toggle), keyEquivalent: "z")
         item.target = self
         item.keyEquivalentModifierMask = .option
         item.state = isEnabled ? .on : .off

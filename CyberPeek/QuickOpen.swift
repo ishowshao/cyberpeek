@@ -7,7 +7,7 @@ final class QuickOpen: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
     var folder: URL?
     var isVisible: Bool { panel.isVisible }
     var isLoading = false {
-        didSet { input.placeholderString = isLoading ? "正在索引文件，可继续输入…" : "按名称搜索文件，可附加 :行号" }
+        didSet { updatePlaceholder() }
     }
     var paths = [String]() { didSet { if panel.isVisible { filter() } } }
     var onChoose: ((String,Int?) -> Void)?
@@ -23,7 +23,7 @@ final class QuickOpen: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
         panel.standardWindowButton(.closeButton)?.isHidden = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
-        input.placeholderString = "按名称搜索文件，可附加 :行号"
+        localize(self) { $0.updatePlaceholder() }
         input.font = .systemFont(ofSize: 15); input.focusRingType = .none
         input.delegate = self; input.bezelStyle = .roundedBezel
         configureTable(table); table.rowHeight = 27; table.delegate = self; table.dataSource = self
@@ -34,6 +34,9 @@ final class QuickOpen: NSObject, NSTableViewDataSource, NSTableViewDelegate, NST
         input.height(31); input.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         scrolling.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         panel.contentView = content
+    }
+    private func updatePlaceholder() {
+        input.placeholderString = isLoading ? tr("Indexing files. Keep typing…") : tr("Find a file by name, optionally adding :line")
     }
     func show(in window: NSWindow) {
         if panel.isVisible { dismiss(); return }

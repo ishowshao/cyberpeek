@@ -8,7 +8,7 @@ struct ImageFileVersion: Equatable {
 
     init(_ url: URL) throws {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw CyberPeekError("请选择普通图片文件。") }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw CyberPeekError(tr("Choose a regular image file.")) }
         modified = attributes[.modificationDate] as? Date
         size = (attributes[.size] as? NSNumber)?.intValue
         inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
@@ -45,7 +45,7 @@ final class RasterImage {
     }
 
     private init(_ source: CGImageSource?) throws {
-        guard let source, CGImageSourceGetCount(source) > 0 else { throw CyberPeekError("无法读取这张图片。") }
+        guard let source, CGImageSourceGetCount(source) > 0 else { throw CyberPeekError(tr("Couldn’t read this image.")) }
         self.source = source
         let type = CGImageSourceGetType(source) as String?
         let count = CGImageSourceGetCount(source)
@@ -66,7 +66,7 @@ final class RasterImage {
                 if candidate.width * candidate.height > best.width * best.height { index = i; best = candidate }
             }
         }
-        guard best.width > 0, best.height > 0 else { throw CyberPeekError("无法读取图片尺寸。") }
+        guard best.width > 0, best.height > 0 else { throw CyberPeekError(tr("Couldn’t read the image dimensions.")) }
         size = best
         firstIndex = index
         switch type {
@@ -104,6 +104,7 @@ final class RasterImage {
 }
 
 final class ImagePreview: NSView {
+    private var messageKey = "" { didSet { message.stringValue = messageKey.isEmpty ? "" : tr(messageKey) } }
     private let message = label("", 13, color: Palette.muted)
     private let queue = DispatchQueue(label: "CyberPeek.imagePreview", qos: .userInitiated)
     private var raster: RasterImage?
@@ -117,6 +118,7 @@ final class ImagePreview: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        localize(self) { $0.message.stringValue = $0.messageKey.isEmpty ? "" : tr($0.messageKey) }
         clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
@@ -135,7 +137,7 @@ final class ImagePreview: NSView {
         displayedImage = nil
         vector = false
         pixelLimit = 0
-        message.stringValue = ""
+        messageKey = ""
         needsDisplay = true
     }
 
@@ -144,7 +146,7 @@ final class ImagePreview: NSView {
         clear()
         setAccessibilityLabel(name)
         raster = image
-        message.stringValue = image == nil ? "无法读取这张图片。" : ""
+        messageKey = image == nil ? "Couldn’t read this image." : ""
         updateResolution()
     }
 
@@ -167,7 +169,7 @@ final class ImagePreview: NSView {
                 if let image, image.size.width > 0, image.size.height > 0 {
                     self.displayedImage = image
                 } else {
-                    self.message.stringValue = "无法预览 SVG，请检查源代码。"
+                    self.messageKey = "Couldn’t preview this SVG. Check its source."
                 }
                 self.needsDisplay = true
             }
@@ -208,12 +210,12 @@ final class ImagePreview: NSView {
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
                 guard let (frame, delay) = result else {
-                    self.message.stringValue = "无法解码这张图片。"
+                    self.messageKey = "Couldn’t decode this image."
                     self.displayedImage = nil
                     self.needsDisplay = true
                     return
                 }
-                self.message.stringValue = ""
+                self.messageKey = ""
                 let bitmap = NSBitmapImageRep(cgImage: frame)
                 bitmap.size = image.size
                 let rendered = NSImage(size: image.size)

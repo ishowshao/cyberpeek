@@ -90,7 +90,7 @@ enum Tools {
 
 struct SearchOptions: Equatable {
     enum CaseMode: String, CaseIterable {
-        case smart = "智能", sensitive = "区分", insensitive = "忽略"
+        case smart = "Smart", sensitive = "Sensitive", insensitive = "Insensitive"
 
         var flag: String {
             switch self {
@@ -114,7 +114,7 @@ struct SearchOptions: Equatable {
             var flags = excludes.flatMap { ["-g", "!" + $0] }
             for ext in extensions {
                 guard !ext.isEmpty, ext.allSatisfy({ $0.isLetter || $0.isNumber || ".-_+".contains($0) }) else {
-                    throw CyberPeekError("文件类型格式无效：" + ext)
+                    throw CyberPeekError(tr("Invalid file type: %@", ext))
                 }
                 // Extension matching is independent of the case mode for the search text.
                 let suffix = ext.map { ch in
@@ -279,7 +279,19 @@ enum WorkspaceSearch {
 }
 
 struct Change: Hashable, Codable {
-    enum Area: String, Codable { case staged = "已暂存", working = "未暂存", untracked = "未跟踪", commit = "提交" }
+    enum Area: String, Codable {
+        // These raw values are part of saved workspace sessions and tab identities.
+        case staged = "已暂存", working = "未暂存", untracked = "未跟踪", commit = "提交"
+
+        var title: String {
+            switch self {
+            case .staged: return tr("Staged")
+            case .working: return tr("Unstaged")
+            case .untracked: return tr("Untracked")
+            case .commit: return tr("Commit")
+            }
+        }
+    }
     let path: String
     let oldPath: String?
     let flag: String

@@ -29,18 +29,18 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     let conflictBar = NSView(), crumbBar = NSView()
     let imagePreview = ImagePreview()
     let wordWrapSettings: WordWrapSettings
-    lazy var wordWrapButton = ActionButton(icon: "arrow.turn.down.left", tip: "自动换行", size: 13) { [weak self] in
+    lazy var wordWrapButton = ActionButton(icon: "arrow.turn.down.left", tipKey: "Word Wrap", size: 13) { [weak self] in
         self?.wordWrapSettings.toggle()
     }
-    lazy var previewButton = ActionButton(icon: "eye", tip: "预览 SVG", size: 13) { [weak self] in
+    lazy var previewButton = ActionButton(icon: "eye", tip: tr("Preview SVG"), size: 13) { [weak self] in
         guard let self, let editor = self.current, editor.supportsSVGPreview else { return }
         editor.showsSVGPreview.toggle()
         self.show(editor)
     }
-    private lazy var previousChange = ActionButton(icon: "arrow.up", tip: "上一个 Git 变更", size: 12) { [weak self] in
+    private lazy var previousChange = ActionButton(icon: "arrow.up", tipKey: "Previous Git Change", size: 12) { [weak self] in
         self?.current?.navigateChange(forward: false)
     }
-    private lazy var nextChange = ActionButton(icon: "arrow.down", tip: "下一个 Git 变更", size: 12) { [weak self] in
+    private lazy var nextChange = ActionButton(icon: "arrow.down", tipKey: "Next Git Change", size: 12) { [weak self] in
         self?.current?.navigateChange(forward: true)
     }
     let pathPasteboard: NSPasteboard
@@ -125,16 +125,32 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
             guard let self, let root = self.root else { return }
             self.open(.file(root.appendingPathComponent(path)),line:line,pin:true)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(languageChanged), name: LanguageSettings.didChange, object: LanguageSettings.shared)
         selectSection(.files); show(nil)
         if screen == nil { window.center() }
     }
+    @objc private func languageChanged() {
+        if root == nil { projectButton.title = tr("  Open Folder") }
+        for doc in documents {
+            if let target = targets[doc.identity] { doc.title = DocumentRequest.title(for: target, url: doc.url) }
+            if let editor = doc as? Editor, editor.showingEmptyDiff { editor.setPatch("") }
+        }
+        side.languageChanged()
+        updatePreviewButton()
+        statusMessage.stringValue = ""
+        updateTabs()
+        updateStatus()
+    }
+
     private func setupToolbar() {
-        projectButton = ActionButton("  打开文件夹",icon:"magnifyingglass",tip:"快速打开文件  ⌘P",size:12) { [weak self] in self?.quickOpen() }
+        projectButton = ActionButton(icon:"magnifyingglass",tipKey: "Quick Open File  ⌘P",size:12) { [weak self] in self?.quickOpen() }
+        projectButton.imagePosition = .imageLeading
+        projectButton.title = tr("  Open Folder")
         projectButton.font = .systemFont(ofSize:12); projectButton.contentTintColor = Palette.text
         projectButton.wantsLayer = true; projectButton.layer?.cornerRadius = 6
         projectButton.layer?.backgroundColor = Palette.line.cgColor; projectButton.width(260); projectButton.height(25)
-        let previous = ActionButton(icon:"arrow.left",tip:"后退  ⌃−") { [weak self] in self?.navigate(backwards:true) }
-        let next = ActionButton(icon:"arrow.right",tip:"前进  ⌃⇧−") { [weak self] in self?.navigate(backwards:false) }
+        let previous = ActionButton(icon:"arrow.left",tipKey: "Back  ⌃−") { [weak self] in self?.navigate(backwards:true) }
+        let next = ActionButton(icon:"arrow.right",tipKey: "Forward  ⌃⇧−") { [weak self] in self?.navigate(backwards:false) }
         toolbarDelegate = ToolbarItems(views:["back":previous,"forward":next,"project":projectButton])
         let toolbar = NSToolbar(identifier:"WorkbenchToolbar"); toolbar.delegate = toolbarDelegate
         toolbar.displayMode = .iconOnly; toolbar.centeredItemIdentifier = .init("project")
@@ -152,8 +168,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         footer.height(24)
         rail.fill(Palette.rail)
         let railColumn = stack([],vertical:true)
-        for (section,icon,tip) in [(Section.files,"doc.on.doc","资源管理器  ⇧⌘E"),(.search,"magnifyingglass","搜索  ⇧⌘F"),(.git,"arrow.triangle.branch","源代码管理  ⌃⇧G")] {
-            let button = ActionButton(icon:icon,tip:tip,size:21) { [weak self] in self?.selectSection(section) }
+        for (section,icon,tip) in [(Section.files,"doc.on.doc","Explorer  ⇧⌘E"),(.search,"magnifyingglass","Search  ⇧⌘F"),(.git,"arrow.triangle.branch","Source Control  ⌃⇧G")] {
+            let button = ActionButton(icon:icon,tipKey:tip,size:21) { [weak self] in self?.selectSection(section) }
             let holder = NSView(), indicator = NSView(); holder.place(button)
             holder.width(49); holder.height(49); indicator.fill(Palette.blue)
             indicator.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(indicator)
@@ -174,7 +190,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         tabScroll.documentView = tabs; tabScroll.drawsBackground = true; tabScroll.backgroundColor = Palette.sidebar
         tabScroll.hasHorizontalScroller = true
         tabScroll.height(35)
-        let copyPath = ActionButton(icon: "doc.on.doc", tip: "复制相对路径", size: 12) { [weak self] in
+        let copyPath = ActionButton(icon: "doc.on.doc", tipKey: "Copy Relative Path", size: 12) { [weak self] in
             guard let self, let url = self.breadcrumbURL else { return }
             self.copyRelativePath(of: url)
         }
@@ -196,9 +212,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
             breadcrumb.centerYAnchor.constraint(equalTo: crumbBar.centerYAnchor)
         ])
         crumbBar.height(28); crumbBar.fill(Palette.canvas)
-        let compare = ActionButton("比较版本",tip:"比较磁盘版本和我的编辑") { [weak self] in self?.compareConflict() }
+        let compare = ActionButton("Compare Versions",tipKey: "Compare the disk version with your edits") { [weak self] in self?.compareConflict() }
         compare.contentTintColor = Palette.blue
-        let conflictRow = stack([label("磁盘文件已改变，你的编辑已保留。",12),compare,NSView()],spacing:10)
+        let conflictRow = stack([localizedLabel("The file changed on disk. Your edits are preserved.", 12),compare,NSView()],spacing:10)
         conflictBar.place(conflictRow,inset:6); conflictBar.fill(Palette.rgb(0x41382b)); conflictBar.height(32)
         let area = stack([tabScroll,crumbBar,conflictBar,editorHost],vertical:true)
         body.place(area)
@@ -209,10 +225,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     private func welcomeView() -> NSView {
         let container = NSView()
         let title = label("CyberPeek",33,color:Palette.text,weight:.medium)
-        let open = ActionButton("  打开文件夹…",icon:"folder",tip:"打开文件夹  ⇧⌘O") { [weak self] in self?.chooseFolder() }
+        let open = ActionButton("  Open Folder…",icon:"folder",tipKey: "Open Folder  ⇧⌘O") { [weak self] in self?.chooseFolder() }
         open.contentTintColor = Palette.blue
-        let jump = ActionButton("  快速打开文件",icon:"magnifyingglass",tip:"快速打开  ⌘P") { [weak self] in self?.quickOpen() }
-        let search = ActionButton("  在项目中搜索",icon:"text.magnifyingglass",tip:"搜索  ⇧⌘F") { [weak self] in self?.selectSection(.search) }
+        let jump = ActionButton("  Quick Open File",icon:"magnifyingglass",tipKey: "Quick Open  ⌘P") { [weak self] in self?.quickOpen() }
+        let search = ActionButton("  Search in Project",icon:"text.magnifyingglass",tipKey: "Search  ⇧⌘F") { [weak self] in self?.selectSection(.search) }
         let lines = stack([title,stack([open,label("⇧⌘O",11,color:Palette.muted)],spacing:18),
                            stack([jump,label("⌘P",11,color:Palette.muted)],spacing:18),
                            stack([search,label("⇧⌘F",11,color:Palette.muted)],spacing:18)],vertical:true,spacing:16)
@@ -249,7 +265,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { 170 }
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { splitView.bounds.width-300 }
     func chooseFolder() {
-        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.prompt = "打开"
+        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.prompt = tr("Open")
         panel.beginSheetModal(for:window) { [weak self] result in
             guard result == .OK, let self, let url = panel.url else { return }
             if let onOpenFolder = self.onOpenFolder { onOpenFolder(url) }
@@ -462,7 +478,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
             DispatchQueue.global(qos:.utility).async {
                 let patch = try? GitState(repo:repo).diff(change)
                 DispatchQueue.main.async {
-                    if self.patchVersion == pass, self.current === doc, let patch, doc.text.string != patch { doc.replace(patch) }
+                    if self.patchVersion == pass, self.current === doc, let patch { doc.setPatch(patch) }
                 }
             }
         }
@@ -553,7 +569,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         searchRefreshPending = false
         let version = queryVersion
         if !keepingResults {
-            side.hits = []; side.searchInfo = query.isEmpty ? "" : "搜索中…"
+            side.hits = []; side.searchStatus = query.isEmpty ? .idle : .searching
             if side.section == .search { side.reload() }
         }
         guard !query.isEmpty, let root else { return }
@@ -582,7 +598,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
                     if self.side.section == .search { self.side.reload() }
                 }
                 let n = self.side.hits.count
-                self.side.searchInfo = problem ?? (n == 1200 ? "已显示前 1200 个匹配" : "\(n) 个匹配")
+                self.side.searchStatus = problem.map(SearchStatus.error) ?? .matches(n)
                 if self.searchRefreshPending { self.search(query, keepingResults: true) }
             }
         }
@@ -639,7 +655,11 @@ private final class ToolbarItems: NSObject, NSToolbarDelegate {
     }
     func toolbar(_ toolbar: NSToolbar,itemForItemIdentifier id: NSToolbarItem.Identifier,willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         guard let view = views[id.rawValue] else { return nil }
-        let item = NSToolbarItem(itemIdentifier:id); item.view = view; item.label = (view as? NSButton)?.toolTip ?? id.rawValue
+        let item = NSToolbarItem(itemIdentifier:id)
+        item.view = view
+        if let key = (view as? ActionButton)?.localizedTipKey {
+            localize(item) { $0.label = tr(key) }
+        } else { item.label = id.rawValue }
         return item
     }
 }

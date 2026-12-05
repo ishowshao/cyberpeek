@@ -36,6 +36,11 @@ func label(_ value: String, _ size: CGFloat = 12, color: NSColor = Palette.text,
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return field
 }
+func localizedLabel(_ key: String, _ size: CGFloat) -> NSTextField {
+    let field = label("", size)
+    localize(field) { $0.stringValue = tr(key) }
+    return field
+}
 func stack(_ views: [NSView] = [], vertical: Bool = false, spacing: CGFloat = 0) -> NSStackView {
     let s = NSStackView(views: views)
     s.orientation = vertical ? .vertical : .horizontal
@@ -50,6 +55,7 @@ func symbol(_ name: String, size: CGFloat = 15) -> NSImage? {
 }
 final class ActionButton: NSButton {
     var perform: (() -> Void)?
+    private(set) var localizedTipKey: String?
     init(_ title: String = "", icon: String? = nil, tip: String, size: CGFloat = 15, action: @escaping () -> Void) {
         super.init(frame: .zero)
         self.title = title
@@ -64,6 +70,16 @@ final class ActionButton: NSButton {
         perform = action
         target = self
         self.action = #selector(fire)
+    }
+    convenience init(_ titleKey: String = "", icon: String? = nil, tipKey: String, size: CGFloat = 15, action: @escaping () -> Void) {
+        self.init(titleKey, icon: icon, tip: tipKey, size: size, action: action)
+        localizedTipKey = tipKey
+        localize(self) { button in
+            if !titleKey.isEmpty { button.title = tr(titleKey) }
+            let tip = tr(tipKey)
+            button.toolTip = tip
+            button.setAccessibilityLabel(tip)
+        }
     }
     @objc private func fire() { perform?() }
     required init?(coder: NSCoder) { fatalError() }

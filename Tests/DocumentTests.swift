@@ -33,7 +33,7 @@ final class DocumentTests: XCTestCase {
         try press(51) // Delete
         XCTAssertEqual(editor.text.string, "保留")
         XCTAssertTrue(editor.dirty)
-        let editMenu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "编辑" })
+        let editMenu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == tr("Edit") })
         editMenu.update()
         let undo = try XCTUnwrap(editMenu.items.first { $0.action == #selector(SourceTextView.undo(_:)) })
         let redo = try XCTUnwrap(editMenu.items.first { $0.action == #selector(SourceTextView.redo(_:)) })
@@ -274,7 +274,7 @@ final class DocumentTests: XCTestCase {
             modifierFlags: [], timestamp: 0, windowNumber: workbench.window.windowNumber,
             context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         let menu = try XCTUnwrap(outline.menu(for: event))
-        let item = try XCTUnwrap(menu.item(withTitle: "复制相对路径"))
+        let item = try XCTUnwrap(menu.item(withTitle: tr("Copy Relative Path")))
         menu.performActionForItem(at: menu.index(of: item))
         XCTAssertEqual(board.string(forType: .string), "源码 目录/说明 #1.md")
         XCTAssertEqual(workbench.current?.url.lastPathComponent, active.lastPathComponent)

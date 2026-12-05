@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let app = NSApplication.shared
         installMenu()
+        NotificationCenter.default.addObserver(self, selector: #selector(installMenu), name: LanguageSettings.didChange, object: LanguageSettings.shared)
+        NotificationCenter.default.addObserver(self, selector: #selector(systemLanguageChanged), name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         launched = true
         let environment = ProcessInfo.processInfo.environment
         rememberFolders = environment["CYBERPEEK_TEST_WORKSPACE"] == nil
@@ -143,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidBecomeActive(_ notification: Notification) {
+        systemLanguageChanged()
         // An external Git command may update an index outside the monitored workspace folder.
         activeWorkbench?.scheduleFocusGitRefresh()
     }
@@ -204,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func file() {
         guard let bench = activeWorkbench else { return }
         let panel = NSOpenPanel()
+        panel.prompt = tr("Open")
         panel.allowsMultipleSelection = true
         panel.beginSheetModal(for:bench.window) { result in if result == .OK { self.open(panel.urls, from: bench) } }
     }
@@ -227,42 +231,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workbench.window.makeFirstResponder(view)
         view.performTextFinderAction(sender)
     }
-    private func installMenu() {
+    @objc private func systemLanguageChanged() {
+        if Thread.isMainThread { LanguageSettings.shared.systemLanguageChanged() }
+        else { DispatchQueue.main.async { LanguageSettings.shared.systemLanguageChanged() } }
+    }
+
+    @objc private func installMenu() {
         let main = NSMenu()
         func menu(_ title: String) -> NSMenu {
-            let header = NSMenuItem(); main.addItem(header); let menu = NSMenu(title:title); header.submenu = menu; return menu
+            let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            main.addItem(header)
+            header.submenu = menu
+            return menu
         }
         @discardableResult func item(_ m: NSMenu,_ title: String,_ action: Selector,_ key: String = "",
                                     _ mods: NSEvent.ModifierFlags = [.command],_ target: AnyObject? = nil) -> NSMenuItem {
             let i = NSMenuItem(title:title,action:action,keyEquivalent:key); i.keyEquivalentModifierMask = mods; i.target = target; m.addItem(i); return i
         }
         let app = menu("CyberPeek")
-        item(app,"关于 CyberPeek",#selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        item(app,tr("About CyberPeek"),#selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
-        item(app,"隐藏 CyberPeek",#selector(NSApplication.hide(_:)),"h")
-        item(app,"退出 CyberPeek",#selector(NSApplication.terminate(_:)),"q")
-        let fileMenu = menu("文件")
-        item(fileMenu,"新建窗口",#selector(newWindow),"n",.command,self)
-        item(fileMenu,"打开文件…",#selector(file),"o",.command,self); item(fileMenu,"打开文件夹…",#selector(folder),"o",[.command,.shift],self)
-        item(fileMenu,"快速打开…",#selector(quickOpen),"p",.command,self)
-        fileMenu.addItem(.separator()); item(fileMenu,"保存",#selector(save),"s",.command,self); item(fileMenu,"保存副本…",#selector(copyFile),"s",[.command,.shift],self); item(fileMenu,"关闭标签页",#selector(closeTab),"w",.command,self)
-        item(fileMenu,"关闭窗口",#selector(closeWindow),"w",[.command,.shift],self)
-        let edit = menu("编辑")
-        item(edit,"撤销",#selector(SourceTextView.undo(_:)),"z"); item(edit,"重做",#selector(SourceTextView.redo(_:)),"z",[.command,.shift])
-        edit.addItem(.separator()); item(edit,"剪切",#selector(NSText.cut(_:)),"x"); item(edit,"复制",#selector(NSText.copy(_:)),"c")
-        item(edit,"粘贴",#selector(NSText.paste(_:)),"v"); item(edit,"全选",#selector(NSText.selectAll(_:)),"a")
+        LanguageSettings.shared.addMenu(to: app)
+        app.addItem(.separator())
+        item(app,tr("Hide CyberPeek"),#selector(NSApplication.hide(_:)),"h")
+        item(app,tr("Quit CyberPeek"),#selector(NSApplication.terminate(_:)),"q")
+        let fileMenu = menu(tr("File"))
+        item(fileMenu,tr("New Window"),#selector(newWindow),"n",.command,self)
+        item(fileMenu,tr("Open File…"),#selector(file),"o",.command,self); item(fileMenu,tr("Open Folder…"),#selector(folder),"o",[.command,.shift],self)
+        item(fileMenu,tr("Quick Open…"),#selector(quickOpen),"p",.command,self)
+        fileMenu.addItem(.separator()); item(fileMenu,tr("Save"),#selector(save),"s",.command,self); item(fileMenu,tr("Save a Copy…"),#selector(copyFile),"s",[.command,.shift],self); item(fileMenu,tr("Close Tab"),#selector(closeTab),"w",.command,self)
+        item(fileMenu,tr("Close Window"),#selector(closeWindow),"w",[.command,.shift],self)
+        let edit = menu(tr("Edit"))
+        item(edit,tr("Undo"),#selector(SourceTextView.undo(_:)),"z"); item(edit,tr("Redo"),#selector(SourceTextView.redo(_:)),"z",[.command,.shift])
+        edit.addItem(.separator()); item(edit,tr("Cut"),#selector(NSText.cut(_:)),"x"); item(edit,tr("Copy"),#selector(NSText.copy(_:)),"c")
+        item(edit,tr("Paste"),#selector(NSText.paste(_:)),"v"); item(edit,tr("Select All"),#selector(NSText.selectAll(_:)),"a")
         edit.addItem(.separator())
-        item(edit,"查找",#selector(find(_:)),"f",.command,self).tag = NSTextFinder.Action.showFindInterface.rawValue
-        item(edit,"查找下一个",#selector(find(_:)),"g",.command,self).tag = NSTextFinder.Action.nextMatch.rawValue
-        let view = menu("查看")
-        item(view,"资源管理器",#selector(files),"e",[.command,.shift],self)
-        item(view,"在文件中搜索",#selector(search),"f",[.command,.shift],self)
-        item(view,"源代码管理",#selector(git),"g",[.control,.shift],self)
-        item(view,"切换侧边栏",#selector(toggleSidebar),"b",.command,self)
+        item(edit,tr("Find"),#selector(find(_:)),"f",.command,self).tag = NSTextFinder.Action.showFindInterface.rawValue
+        item(edit,tr("Find Next"),#selector(find(_:)),"g",.command,self).tag = NSTextFinder.Action.nextMatch.rawValue
+        let view = menu(tr("View"))
+        item(view,tr("Explorer"),#selector(files),"e",[.command,.shift],self)
+        item(view,tr("Find in Files"),#selector(search),"f",[.command,.shift],self)
+        item(view,tr("Source Control"),#selector(git),"g",[.control,.shift],self)
+        item(view,tr("Toggle Sidebar"),#selector(toggleSidebar),"b",.command,self)
         WordWrapSettings.shared.addMenuItem(to: view)
         EditorFontSettings.shared.addMenuItems(to: view)
-        let go = menu("前往"); item(go,"后退",#selector(back),"-",.control,self); item(go,"前进",#selector(forward),"-",[.control,.shift],self)
-        let window = menu("窗口"); item(window,"最小化",#selector(NSWindow.performMiniaturize(_:)),"m"); item(window,"缩放",#selector(NSWindow.performZoom(_:)))
+        let go = menu(tr("Go")); item(go,tr("Back"),#selector(back),"-",.control,self); item(go,tr("Forward"),#selector(forward),"-",[.control,.shift],self)
+        let window = menu(tr("Window")); item(window,tr("Minimize"),#selector(NSWindow.performMiniaturize(_:)),"m"); item(window,tr("Zoom"),#selector(NSWindow.performZoom(_:)))
         NSApp.windowsMenu = window; NSApp.mainMenu = main
     }
 }

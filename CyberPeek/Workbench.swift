@@ -23,7 +23,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     let split = NSSplitView(), rail = NSView(), body = NSView(), editorHost = NSView()
     private var lastVisibleSidebarWidth: CGFloat = 260
     var sidebarWidth: CGFloat { side.view.isHidden ? lastVisibleSidebarWidth : side.view.frame.width }
-    let tabs = NSStackView(), tabScroll = OverlayScrollView()
+    let tabs = NSStackView(), tabScroll = TabScrollView()
     let crumb = label("",11,color:Palette.muted), branch = label("",11), position = label("",11), format = label("",11)
     let statusMessage = label("",11,color:Palette.muted)
     let conflictBar = NSView(), crumbBar = NSView()
@@ -143,7 +143,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     }
 
     private func setupToolbar() {
-        projectButton = ActionButton(icon:"magnifyingglass",tipKey: "Quick Open File  ⌘P",size:12) { [weak self] in self?.quickOpen() }
+        projectButton = ProjectButton(icon:"magnifyingglass",tipKey: "Quick Open File  ⌘P",size:12) { [weak self] in self?.quickOpen() }
         projectButton.imagePosition = .imageLeading
         projectButton.title = tr("  Open Folder")
         projectButton.font = .systemFont(ofSize:12); projectButton.contentTintColor = Palette.text
@@ -643,6 +643,19 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         onClose?(self)
         cancelWorkspaceJobs()
         root = nil
+    }
+}
+
+private final class ProjectButton: ActionButton {
+    override class var cellClass: AnyClass? {
+        get { ProjectButtonCell.self }
+        set { }
+    }
+}
+
+private final class ProjectButtonCell: NSButtonCell {
+    override func drawInterior(withFrame frame: NSRect, in view: NSView) {
+        super.drawInterior(withFrame: frame.insetBy(dx: 5, dy: 0), in: view)
     }
 }
 

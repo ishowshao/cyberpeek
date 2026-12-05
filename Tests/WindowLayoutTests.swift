@@ -7,6 +7,33 @@ final class WindowLayoutTests: XCTestCase {
     let wide = WindowDisplay(id: "wide", visibleFrame: CGRect(x: -3200, y: 200, width: 3200, height: 1720))
     let portrait = WindowDisplay(id: "portrait", visibleFrame: CGRect(x: 1440, y: -480, width: 1080, height: 1880))
 
+    @MainActor func testTabStripScrollsHorizontallyWithAMouseWheel() throws {
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = bench.tabScroll
+        let content = scroll.contentView
+        let width = content.bounds.width
+        XCTAssertGreaterThan(width, 0)
+        bench.tabs.setFrameSize(NSSize(width: width + 600, height: 35))
+        func wheel(_ lines: Int32) throws {
+            let cgEvent = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                                wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cgEvent)))
+        }
+        try wheel(-1)
+        let first = content.bounds.minX
+        XCTAssertGreaterThan(first, 0)
+        try wheel(-1)
+        XCTAssertGreaterThan(content.bounds.minX, first)
+        try wheel(1)
+        XCTAssertEqual(content.bounds.minX, first, accuracy: 1)
+        try wheel(-1000)
+        XCTAssertEqual(content.bounds.maxX, bench.tabs.frame.maxX, accuracy: 1)
+        try wheel(1000)
+        XCTAssertEqual(content.bounds.minX, 0, accuracy: 1)
+    }
+
     func testUnplugResizeQuitReconnectPreservesPreferredDisplayAndNormalFrame() throws {
         let connected = [builtIn, wide, portrait]
         var layout = WindowLayout()

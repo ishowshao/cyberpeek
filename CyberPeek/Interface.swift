@@ -53,7 +53,7 @@ func symbol(_ name: String, size: CGFloat = 15) -> NSImage? {
     NSImage(systemSymbolName: name, accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
 }
-final class ActionButton: NSButton {
+class ActionButton: NSButton {
     var perform: (() -> Void)?
     private(set) var localizedTipKey: String?
     init(_ title: String = "", icon: String? = nil, tip: String, size: CGFloat = 15, action: @escaping () -> Void) {
@@ -94,7 +94,7 @@ func kindIcon(_ path: String) -> (String, NSColor) {
     default: return ("doc", Palette.muted)
     }
 }
-final class OverlayScrollView: NSScrollView {
+class OverlayScrollView: NSScrollView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         scrollerStyle = .overlay
@@ -107,6 +107,24 @@ final class OverlayScrollView: NSScrollView {
     override var scrollerStyle: NSScroller.Style {
         get { super.scrollerStyle }
         set { super.scrollerStyle = .overlay }
+    }
+}
+
+final class TabScrollView: OverlayScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        // Trackpad gestures, momentum and horizontal wheels keep AppKit's native handling.
+        guard event.phase.isEmpty, event.momentumPhase.isEmpty,
+              event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
+              let documentView, documentView.frame.width > contentView.bounds.width else {
+            super.scrollWheel(with: event)
+            return
+        }
+
+        var bounds = contentView.bounds
+        let step = event.hasPreciseScrollingDeltas ? 1 : horizontalLineScroll
+        bounds.origin.x -= event.scrollingDeltaY * step
+        contentView.scroll(to: contentView.constrainBoundsRect(bounds).origin)
+        reflectScrolledClipView(contentView)
     }
 }
 

@@ -56,7 +56,8 @@ final class SideNode {
             guard !hidden.contains(child.lastPathComponent) else { return nil }
             let values = try? child.resourceValues(forKeys: keys)
             let folder = values?.isDirectory == true && values?.isSymbolicLink != true
-            return SideNode(child.lastPathComponent,child.path,folder ? .directory(child) : .file(child))
+            let item = url.appendingPathComponent(child.lastPathComponent, isDirectory: folder)
+            return SideNode(item.lastPathComponent, item.path, folder ? .directory(item) : .file(item))
         }
         if let tree, let deleted = tree.deletedChildren[url.path] {
             let missing = deleted.subtracting(nodes.map(\.name)).subtracting(hidden)

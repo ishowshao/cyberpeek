@@ -35,6 +35,8 @@ final class ShellJob {
     func run(_ binary: URL, _ arguments: [String], in root: URL,
              success: Set<Int32> = [0], standardOutput: FileHandle? = nil, output: ((Data) -> Bool)? = nil) throws -> Data {
         let task = Process(), pipe = Pipe()
+        let exited = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in exited.signal() }
         task.executableURL = binary
         task.arguments = arguments
         task.currentDirectoryURL = root
@@ -64,7 +66,7 @@ final class ShellJob {
             }
         }
         try? pipe.fileHandleForReading.close()
-        task.waitUntilExit()
+        exited.wait()
         lock.lock()
         process = nil
         let stopped = cancelled
@@ -285,9 +287,9 @@ struct Change: Hashable, Codable {
     var revision: String? = nil
     var isUntrackedDirectory: Bool { area == .untracked && path.hasSuffix("/") }
 }
-struct Commit { let id: String; let title: String }
+struct Commit: Equatable { let id: String; let title: String }
 
-struct GitFileTree {
+struct GitFileTree: Equatable {
     private(set) var changes: [String: [Change]] = [:]
     private(set) var changedDirectories: Set<String> = []
     private(set) var deletedChildren: [String: Set<String>] = [:]
@@ -330,7 +332,7 @@ struct GitFileTree {
     }
 }
 
-struct GitState {
+struct GitState: Equatable {
     var changes: [Change] = []
     var commits: [Commit] = []
     var branch = ""
@@ -424,10 +426,11 @@ struct GitState {
     }
 }
 
-struct WorkspaceGit {
+struct WorkspaceGit: Equatable {
     private(set) var repositories: [GitState] = []
     private(set) var fileTree = GitFileTree()
-    private(set) var errors: [String] = []
+    private var repositoryErrors: [URL: [String]] = [:]
+    var errors: [String] { repositoryErrors.keys.sorted { $0.path < $1.path }.flatMap { repositoryErrors[$0] ?? [] } }
 
     func repository(containing path: String) -> GitState? {
         repositories.first { $0.contains(path) }
@@ -436,7 +439,7 @@ struct WorkspaceGit {
     private static func discover(in folder: URL, job: ShellJob) throws -> [URL] {
         do {
             let data = try job.run(Tools.git, ["rev-parse", "--show-toplevel"], in: folder)
-            return [URL(fileURLWithPath: String(decoding: data.dropLast(), as: UTF8.self), isDirectory: true)]
+            return [URL(fileURLWithPath: String(decoding: data.dropLast(), as: UTF8.self), isDirectory: true).standardizedFileURL]
         } catch let error as CyberPeekError where error.message.contains("not a git repository") {
             // An unmanaged workspace can contain several independent worktrees.
         }
@@ -452,46 +455,49 @@ struct WorkspaceGit {
             let values = try? url.resourceValues(forKeys: keys)
             guard values?.isDirectory == true, values?.isSymbolicLink != true else { continue }
             if fm.fileExists(atPath: url.appendingPathComponent(".git").path) {
-                roots.append(url)
+                roots.append(url.standardizedFileURL)
                 entries.skipDescendants()
             }
         }
         return roots.sorted { $0.path < $1.path }
     }
 
-    // Linked worktrees share Git metadata. A checkout in one can report its event in another.
-    private func affectedGitDirectories(for paths: Set<String>) -> Set<String>? {
-        guard errors.isEmpty else { return nil }
-        var touched = [String: GitState]()
+    func needsDiscovery(for paths: Set<String>) -> Bool {
+        if !repositoryErrors.isEmpty { return true }
+        var owners = Set<URL>()
         for path in paths {
-            guard let owner = repository(containing: path) else { return nil }
-            touched[owner.repo.path] = owner
+            guard let owner = repository(containing: path) else { return true }
+            owners.insert(owner.repo)
         }
-        for owner in touched.values where !FileManager.default.fileExists(atPath: owner.repo.appendingPathComponent(".git").path) {
-            return nil
-        }
-        return Set(touched.values.map(\.commonDirectory))
+        return owners.contains { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(".git").path) }
     }
 
-    static func read(in folder: URL, previous: Self?, changedPaths: Set<String>?, directories: Set<String> = [], job: ShellJob) throws -> Self {
-        let affected = changedPaths.flatMap { previous?.affectedGitDirectories(for: $0) }
+    static func read(in folder: URL, previous: Self?, changedPaths: Set<String>?, directories: Set<String> = [],
+                     rediscover: Bool? = nil, job: ShellJob) throws -> Self {
         let known = previous?.repositories ?? []
         let cached = Dictionary(uniqueKeysWithValues: known.map { ($0.repo, $0) })
-        let roots = try affected == nil ? discover(in: folder, job: job) : known.map(\.repo)
+        // Linked worktrees share metadata even when the event is delivered to only one of them.
+        let affected = changedPaths.map { paths in
+            Set(paths.compactMap { previous?.repository(containing: $0)?.commonDirectory })
+        }
+        let scan = rediscover ?? (changedPaths.flatMap { previous?.needsDiscovery(for: $0) } ?? true)
+        let roots = try scan ? discover(in: folder, job: job) : known.map(\.repo)
         var result = Self()
+        if !scan { result.repositoryErrors = previous?.repositoryErrors ?? [:] }
         for root in roots {
             if job.isCancelled { throw CancellationError() }
             let state: GitState
-            if let affected, let saved = cached[root], !affected.contains(saved.commonDirectory) {
+            if let affected, let saved = cached[root], previous?.repositoryErrors[root] == nil, !affected.contains(saved.commonDirectory) {
                 state = saved
             } else {
+                result.repositoryErrors.removeValue(forKey: root)
                 // An opened subdirectory of an existing repo keeps its original pathspec.
                 let scope = folder.pathComponents.starts(with: root.pathComponents) ? folder : root
                 do { state = try GitState.read(repo: root, folder: scope, job: job) }
                 catch is CancellationError { throw CancellationError() }
                 catch {
                     let name = scope.path == folder.path ? folder.lastPathComponent : workspaceRelativePath(of: root, from: folder)
-                    result.errors.append("\(name) · \(error.localizedDescription)")
+                    result.repositoryErrors[root, default: []].append("\(name) · \(error.localizedDescription)")
                     continue
                 }
             }
@@ -499,13 +505,13 @@ struct WorkspaceGit {
             for change in state.changes { result.fileTree.recordSummary(change, repo: root, folder: folder) }
             for directory in directories where state.contains(directory) && result.fileTree.coversUntrackedDirectory(directory) {
                 let children: [Change]
-                if let affected, !affected.contains(state.commonDirectory), let saved = previous?.fileTree.untrackedChildren[directory] {
+                if let affected, previous?.repositoryErrors[root] == nil, !affected.contains(state.commonDirectory), let saved = previous?.fileTree.untrackedChildren[directory] {
                     children = saved
                 } else {
                     do { children = try state.untrackedChildren(in: directory, job: job) }
                     catch is CancellationError { throw CancellationError() }
                     catch {
-                        result.errors.append(error.localizedDescription)
+                        result.repositoryErrors[root, default: []].append(error.localizedDescription)
                         result.fileTree.untrackedChildren[directory] = []
                         continue
                     }
@@ -522,16 +528,30 @@ final class WorkspaceMonitor {
     private var stream: FSEventStreamRef?
     private let action: ([String]) -> Void
     init(url: URL, action: @escaping ([String]) -> Void) {
-        self.action = action
+        // FSEvents can report the physical /private/var path for a workspace opened under /var.
+        // Translate the root prefix once, including for events on files that have been deleted.
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        if realpath(url.path, &buffer) != nil, String(cString: buffer) != url.path {
+            let physical = String(cString: buffer)
+            self.action = { paths in
+                action(paths.map { path in
+                    if path == physical { return url.path }
+                    if path.hasPrefix(physical + "/") { return url.path + path.dropFirst(physical.count) }
+                    return path
+                })
+            }
+        } else {
+            self.action = action
+        }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         stream = FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
             guard let info else { return }
             let monitor = Unmanaged<WorkspaceMonitor>.fromOpaque(info).takeUnretainedValue()
-            let all = (0..<count).contains { flags[$0] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 }
+            let all = (0..<count).contains { flags[$0] & UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged) != 0 }
             let urls = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
             monitor.action(all ? [] : urls)
         }, &context, [url.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.28,
-           FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes))
+           FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes))
         if let stream {
             FSEventStreamSetDispatchQueue(stream, .main)
             FSEventStreamStart(stream)

@@ -53,8 +53,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     var current: Editor? { activeDocument as? Editor }
     var monitor: WorkspaceMonitor?, eventTask: DispatchWorkItem?
     private var gitJob: ShellJob?
-    private var queuedGitPaths = Set<String>()
+    private var queuedGitPaths: Set<String>?
     private var fullGitRefreshQueued = false
+    private var discoveryQueued = false
+    private var backgroundGitPaths = [String]()
+    private var focusRefresh: DispatchWorkItem?
+    private var needsFullEventScan = false
+    private var patchVersion = 0
     private var detailRefreshScheduled = false
     private var indexDirty = true
     private var pendingEventPaths = Set<String>()
@@ -75,7 +80,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     var pendingOpen: Target?
     var queuedFiles: ArraySlice<(url: URL, replacePreview: Bool)> = []
     var loadVersion = 0 { didSet { pendingOpen = nil } }
-    var gitVersion = 0, diskVersion = 0
+    var diskVersion = 0
     private var toolbarDelegate: ToolbarItems!
     var restoringSession: WorkspaceSession?
     enum Target: Codable, Hashable { case file(URL), patch(URL,Change), blob(URL,String,String) }
@@ -223,7 +228,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         side.switchTo(section)
         if let activeDocument { side.reveal(activeDocument.url) }
         if section == .search { window.makeFirstResponder(side.query) }
-        if section == .git { refreshGit() }
+        if section == .git {
+            if side.git == nil { refreshGit() } else { scheduleFocusGitRefresh() }
+        }
     }
     func setSidebarWidth(_ width: CGFloat) {
         guard width.isFinite, width > 0 else { return }
@@ -255,7 +262,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         indexIfNeeded()
     }
     func cancelWorkspaceJobs() {
-        projectVersion += 1; loadVersion += 1; queryVersion += 1; diskVersion += 1; gitVersion += 1
+        projectVersion += 1; loadVersion += 1; queryVersion += 1; diskVersion += 1
         queuedFiles = []
         restoringSession = nil
         monitor = nil
@@ -265,8 +272,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         indexJob = nil
         indexDirty = true
         quick.isLoading = false
-        queuedGitPaths.removeAll()
+        queuedGitPaths = nil
         fullGitRefreshQueued = false
+        discoveryQueued = false
+        backgroundGitPaths.removeAll()
+        focusRefresh?.cancel()
+        focusRefresh = nil
+        needsFullEventScan = false
+        eventTask = nil
+        patchVersion += 1
         pendingEventPaths.removeAll()
         lineJob = nil
         lineComparison = nil
@@ -286,12 +300,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         refresh()
     }
     private func scheduleRefresh(_ paths: [String]) {
-        guard let root else { return }
-        pendingEventPaths.formUnion(paths.isEmpty ? [root.path] : paths)
-        eventTask?.cancel()
+        guard root != nil else { return }
+        if paths.isEmpty { needsFullEventScan = true }
+        pendingEventPaths.formUnion(paths)
+        guard eventTask == nil else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let changed = self.pendingEventPaths
+            self.eventTask = nil
+            let changed = self.needsFullEventScan ? nil : self.pendingEventPaths
+            self.needsFullEventScan = false
             self.pendingEventPaths.removeAll()
             self.refresh(changedPaths: changed)
         }
@@ -301,7 +318,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     func refresh(changedPaths: Set<String>? = nil) {
         indexDirty = true
         indexIfNeeded()
-        refreshGit(changedPaths: changedPaths)
+        if let changedPaths { refreshGit(changedPaths: changedPaths) } else { reconcileGit() }
         if let root, !side.query.stringValue.isEmpty,
            changedPaths?.contains(where: { WorkspaceSearch.mayAffectResults($0, in: root) }) != false {
             if queryJob != nil { searchRefreshPending = true }
@@ -343,22 +360,83 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
         }
     }
     func refreshGit(changedPaths: Set<String>? = nil) {
-        guard let root else { return }
-        // Let discovery finish even when several repositories keep generating events.
-        if gitJob != nil {
-            if let changedPaths { queuedGitPaths.formUnion(changedPaths) }
-            else { fullGitRefreshQueued = true }
+        refreshCurrentPatch()
+        if let changedPaths {
+            if queuedGitPaths == nil { queuedGitPaths = [] }
+            queuedGitPaths?.formUnion(changedPaths)
+        } else { fullGitRefreshQueued = true }
+        runNextGitRefresh()
+    }
+
+    func scheduleFocusGitRefresh() {
+        guard side.git != nil else { return }
+        focusRefresh?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.focusRefresh = nil
+            self.checkDisk()
+            self.reconcileGit()
+        }
+        focusRefresh = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+    }
+
+    private func reconcileGit() {
+        guard let state = side.git else { refreshGit(); return }
+        let visible = activeDocument.flatMap { state.repository(containing: $0.url.path) }
+        var seen = Set(backgroundGitPaths.compactMap { state.repository(containing: $0)?.commonDirectory })
+        if let visible { seen.insert(visible.commonDirectory) }
+        for repo in state.repositories where seen.insert(repo.commonDirectory).inserted {
+            backgroundGitPaths.append(repo.repo.path)
+        }
+        discoveryQueued = true
+        refreshGit(changedPaths: visible.map { [$0.repo.path] } ?? [])
+    }
+
+    private func runNextGitRefresh() {
+        guard gitJob == nil, let root else { return }
+        let changedPaths: Set<String>?
+        let discover: Bool
+        let background: Bool
+        if fullGitRefreshQueued {
+            changedPaths = nil
+            discover = true
+            background = false
+            queuedGitPaths = nil
+            fullGitRefreshQueued = false
+            discoveryQueued = false
+            backgroundGitPaths.removeAll()
+        } else if let paths = queuedGitPaths {
+            changedPaths = paths
+            discover = side.git == nil
+            background = false
+            queuedGitPaths = nil
+        } else if discoveryQueued {
+            changedPaths = []
+            discover = true
+            background = true
+            discoveryQueued = false
+        } else if !backgroundGitPaths.isEmpty {
+            let batch = backgroundGitPaths.prefix(2)
+            changedPaths = Set(batch)
+            discover = false
+            background = true
+            backgroundGitPaths.removeFirst(batch.count)
+        } else {
+            if side.section != .search, side.git?.fileTree.untrackedRoots.isEmpty == false { requestGitDetails() }
             return
         }
         let previous = side.git
         let directories = gitDetailDirectories
         let job = ShellJob(); gitJob = job
         let version = projectVersion
-        gitVersion += 1; let pass = gitVersion
         DispatchQueue.global(qos:.utility).async {
-            let result = Result { try WorkspaceGit.read(in: root, previous: previous, changedPaths: changedPaths, directories: directories, job: job) }
+            let needsDiscovery = !discover && !background && changedPaths.map { previous?.needsDiscovery(for: $0) ?? false } == true
+            let result = Result { try WorkspaceGit.read(in: root, previous: previous, changedPaths: changedPaths,
+                                                       directories: directories, rediscover: discover, job: job) }
+            let unchanged = background && (try? result.get()) == previous
             DispatchQueue.main.async {
-                guard self.projectVersion == version, self.gitVersion == pass, self.gitJob === job else { return }
+                guard self.projectVersion == version, self.gitJob === job else { return }
                 self.gitJob = nil
                 switch result {
                 case let .success(state):
@@ -367,25 +445,24 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
                     self.side.git = nil
                     self.side.gitMessage = error.localizedDescription
                 }
-                self.updateBranch()
-                if self.side.section != .search { self.side.reload() }
-                self.refreshLineChanges()
-                if self.fullGitRefreshQueued || !self.queuedGitPaths.isEmpty {
-                    let next = self.fullGitRefreshQueued ? nil : self.queuedGitPaths
-                    self.fullGitRefreshQueued = false
-                    self.queuedGitPaths.removeAll()
-                    self.refreshGit(changedPaths: next)
-                } else if self.side.section != .search, self.side.git?.fileTree.untrackedRoots.isEmpty == false {
-                    // A folder may have been expanded after this job captured its directory list.
-                    self.requestGitDetails()
+                if needsDiscovery { self.discoveryQueued = true }
+                if !unchanged {
+                    self.updateBranch()
+                    if self.side.section != .search { self.side.reload() }
+                    self.refreshLineChanges()
                 }
+                self.runNextGitRefresh()
             }
         }
+    }
+    private func refreshCurrentPatch() {
+        patchVersion += 1
+        let pass = patchVersion
         if let doc = current, case let .patch(repo, change)? = targets[doc.identity], change.revision == nil {
             DispatchQueue.global(qos:.utility).async {
                 let patch = try? GitState(repo:repo).diff(change)
                 DispatchQueue.main.async {
-                    if self.gitVersion == pass, self.current === doc, let patch, doc.text.string != patch { doc.replace(patch) }
+                    if self.patchVersion == pass, self.current === doc, let patch, doc.text.string != patch { doc.replace(patch) }
                 }
             }
         }
@@ -542,7 +619,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSSplitViewDelegate {
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { documents.allSatisfy { confirmClosing($0) } }
     func windowDidBecomeMain(_ notification: Notification) {
-        if side.git?.repositories.isEmpty == false { refreshGit() }
+        scheduleFocusGitRefresh()
     }
     func windowWillClose(_ notification: Notification) {
         if quick.isVisible { quick.dismiss() }

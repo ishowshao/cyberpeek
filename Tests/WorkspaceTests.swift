@@ -784,6 +784,37 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: link.path))
     }
 
+    func testMixedGitEventsRefreshTouchedRepositoryAndDiscoverNewRoots() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        func makeRepo(_ name: String) throws -> URL {
+            let root = folder.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: root, withIntermediateDirectories: false)
+            try ShellJob().run(Tools.git, ["init", "-q"], in: root)
+            return root
+        }
+        let a = try makeRepo("A"), b = try makeRepo("B")
+        let before = try WorkspaceGit.read(in: folder, previous: nil, changedPaths: nil, job: ShellJob())
+        let aFile = a.appendingPathComponent("a.txt"), bFile = b.appendingPathComponent("b.txt")
+        try Data().write(to: aFile)
+        try Data().write(to: bFile)
+        let c = try makeRepo("C")
+        // B's change has not been delivered yet. An unrelated path must not force a read of B.
+        let paths: Set<String> = [aFile.path, c.path]
+        XCTAssertTrue(before.needsDiscovery(for: paths))
+        let fast = try WorkspaceGit.read(in: folder, previous: before, changedPaths: paths, rediscover: false, job: ShellJob())
+        XCTAssertEqual(fast.fileTree.changes[aFile.path]?.first?.area, .untracked)
+        XCTAssertNil(fast.fileTree.changes[bFile.path])
+        XCTAssertEqual(fast.repositories.count, 2)
+        let discovered = try WorkspaceGit.read(in: folder, previous: fast, changedPaths: [], rediscover: true, job: ShellJob())
+        XCTAssertEqual(discovered.repositories.count, 3)
+        XCTAssertNil(discovered.fileTree.changes[bFile.path])
+        let updated = try WorkspaceGit.read(in: folder, previous: discovered, changedPaths: [bFile.path], job: ShellJob())
+        XCTAssertEqual(updated.fileTree.changes[bFile.path]?.first?.area, .untracked)
+    }
+
     @MainActor func testMultipleRepositoriesFollowTheActiveDocument() throws {
         let parent = try makeTestWorkspace()
         // Keep this fixture inside the project without inheriting the project's outer repo.

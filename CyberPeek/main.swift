@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidBecomeActive(_ notification: Notification) {
         // An external Git command may update an index outside the monitored workspace folder.
-        if let bench = activeWorkbench, bench.side.git?.repositories.isEmpty == false { bench.refreshGit() }
+        activeWorkbench?.scheduleFocusGitRefresh()
     }
     func applicationWillTerminate(_ notification: Notification) { workbenches.forEach { $0.cancelWorkspaceJobs() } }
     private func saveSession(_ windows: [Workbench]) {

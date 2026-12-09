@@ -2,6 +2,28 @@ import XCTest
 @testable import CyberPeek
 
 final class DocumentTests: XCTestCase {
+    @MainActor func testOpeningNewTabAtLineKeepsFirstColumnVisible() async throws {
+        let folder = try makeTestWorkspace()
+        let file = folder.appendingPathComponent("source.ts")
+        let source = String(repeating: "let n = 1;\n", count: 12) + "\n" + String(repeating: "x", count: 400)
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        bench.window.makeKeyAndOrderFront(nil)
+        bench.openFolder(folder, remember: false)
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+
+        let opened = expectation(description: "Opened file at line 13")
+        bench.open(.file(file), line: 13) { opened.fulfill() }
+        await fulfillment(of: [opened], timeout: 5)
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(bench.current)
+        XCTAssertEqual(editor.cursor.line, 13)
+        XCTAssertEqual(editor.cursor.column, 1)
+        XCTAssertGreaterThan(editor.text.frame.width, editor.scroll.contentView.bounds.width)
+        XCTAssertEqual(editor.scroll.contentView.bounds.minX, 0)
+    }
+
     @MainActor func testDeleteUndoRedoUsingEditorKeyboardShortcuts() async throws {
         let folder = try makeTestWorkspace()
         let file = folder.appendingPathComponent("note.txt")

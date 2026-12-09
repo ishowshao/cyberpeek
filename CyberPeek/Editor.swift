@@ -410,7 +410,8 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         let end = i+1 < lineStarts.count ? lineStarts[i+1]-1 : (text.string as NSString).length
         let offset = min(end, lineStarts[i] + column)
         let range = NSRange(location: offset, length: min(matchLength ?? 0,end-offset))
-        if matchLength != nil { view.window?.contentView?.layoutSubtreeIfNeeded() }
+        // A newly attached editor can still have a zero-sized viewport.
+        view.window?.contentView?.layoutSubtreeIfNeeded()
         text.setSelectedRange(range)
         text.scrollRangeToVisible(range)
         if matchLength != nil && scroll.hasHorizontalScroller { alignSearchMatch(range) }

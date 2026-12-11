@@ -2,6 +2,57 @@ import XCTest
 @testable import CyberPeek
 
 final class DocumentTests: XCTestCase {
+    @MainActor func testDraggingSelectionAtHorizontalEdges() async throws {
+        let folder = try makeTestWorkspace()
+        let file = folder.appendingPathComponent("long.txt")
+        try String(repeating: "0123456789 ", count: 400).write(to: file, atomically: true, encoding: .utf8)
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        bench.window.makeKeyAndOrderFront(nil)
+        bench.openFolder(folder, remember: false)
+        let opened = expectation(description: "Opened long line")
+        bench.open(.file(file)) { opened.fulfill() }
+        await fulfillment(of: [opened], timeout: 5)
+        let editor = try XCTUnwrap(bench.current)
+        editor.setWordWrap(false)
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let clip = editor.scroll.contentView
+        let viewport = clip.convert(clip.bounds, to: nil)
+        let y = viewport.maxY - 22
+        func event(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: bench.window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        func drag(from start: CGFloat, to edge: CGFloat) {
+            let down = event(.leftMouseDown, start)
+            let move = event(.leftMouseDragged, edge)
+            let up = event(.leftMouseUp, edge)
+            for (delay, input) in [(0.05, move), (0.5, up)] {
+                let timer = Timer(fire: Date().addingTimeInterval(delay), interval: 0, repeats: false) { _ in NSApp.postEvent(input, atStart: true) }
+                RunLoop.main.add(timer, forMode: .eventTracking)
+            }
+            editor.text.mouseDown(with: down)
+        }
+        let initial = editor.text.characterIndexForInsertion(at: editor.text.convert(NSPoint(x: viewport.maxX - 2, y: y), from: nil))
+        drag(from: viewport.midX, to: viewport.maxX - 2)
+        // A stationary pointer must advance for multiple ticks (one tick moves at most 32 points).
+        XCTAssertGreaterThan(clip.bounds.minX, 32)
+        XCTAssertGreaterThan(NSMaxRange(editor.text.selectedRange()), initial)
+        var bounds = clip.bounds
+        bounds.origin.x = viewport.width * 2
+        clip.scroll(to: bounds.origin)
+        editor.text.setSelectedRange(NSRange(location: 0, length: 0))
+        let left = editor.text.characterIndexForInsertion(at: editor.text.convert(NSPoint(x: viewport.minX + 2, y: y), from: nil))
+        let previous = clip.bounds.minX
+        drag(from: viewport.midX, to: viewport.minX + 2)
+        XCTAssertLessThan(clip.bounds.minX, previous - 32)
+        XCTAssertLessThan(editor.text.selectedRange().location, left)
+        let afterRelease = clip.bounds.minX
+        drag(from: viewport.midX, to: viewport.midX + 60)
+        XCTAssertEqual(clip.bounds.minX, afterRelease)
+    }
+
     @MainActor func testOpeningNewTabAtLineKeepsFirstColumnVisible() async throws {
         let folder = try makeTestWorkspace()
         let file = folder.appendingPathComponent("source.ts")

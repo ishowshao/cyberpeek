@@ -74,8 +74,37 @@ final class SourceTextView: NSTextView {
 
     var lineActivated: (() -> Void)?
     override func mouseDown(with event: NSEvent) {
+        // NSTextView tracks selection inside mouseDown, including while the pointer is stationary.
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let drag = NSApp.currentEvent, drag.type == .leftMouseDragged,
+                  drag.window === self?.window, drag.timestamp >= event.timestamp else { return }
+            self?.scrollSelectionAtEdge(with: drag)
+        }
+        RunLoop.main.add(timer, forMode: .eventTracking)
         super.mouseDown(with: event)
+        timer.invalidate()
         if !isEditable && event.clickCount == 1 { lineActivated?() }
+    }
+
+    private func scrollSelectionAtEdge(with drag: NSEvent) {
+        guard let scroll = enclosingScrollView, scroll.hasHorizontalScroller else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        let point = clip.convert(drag.locationInWindow, from: nil)
+        guard bounds.width > 0, frame.width > bounds.width,
+              point.y >= bounds.minY, point.y <= bounds.maxY else { return }
+        let edgeWidth = min(24, bounds.width / 2)
+        let fromLeft = point.x - bounds.minX, fromRight = bounds.maxX - point.x
+        let depth = edgeWidth - min(fromLeft, fromRight)
+        guard depth > 0 else { return }
+        let step = min(32, max(1, depth))
+        bounds.origin.x += fromLeft < fromRight ? -step : step
+        let target = clip.constrainBoundsRect(bounds).origin
+        guard target.x != clip.bounds.minX else { return }
+        clip.scroll(to: target)
+        scroll.reflectScrolledClipView(clip)
+        // Let native tracking extend the selection at the same window coordinate after scrolling.
+        NSApp.postEvent(drag, atStart: true)
     }
     override func insertTab(_ sender: Any?) {
         if isEditable { insertText("    ", replacementRange: selectedRange()) }

@@ -99,15 +99,17 @@ void vs_markdown_delete(VSMarkdown *m) {
 
 typedef struct {
     const uint16_t *text;
-    uint32_t length;
+    uint32_t length, start, end;
     Ink *ink;
 } Document;
 
 static void paint(void *context, uint32_t start, uint32_t end, uint8_t color, uint8_t traits) {
     Document *doc = context;
+    if (start < doc->start) start = doc->start;
+    if (end > doc->end) end = doc->end;
     for (uint32_t i = start; i < end; ++i) {
-        doc->ink[i].color = color;
-        doc->ink[i].traits |= traits;
+        doc->ink[i-doc->start].color = color;
+        doc->ink[i-doc->start].traits |= traits;
     }
 }
 
@@ -170,6 +172,7 @@ static const TSLanguage *fence_language(TSNode content, const uint16_t *text) {
 }
 
 static void highlight_query(VSMarkdown *m, HighlightQuery *q, TSNode root, Document *doc) {
+    ts_query_cursor_set_byte_range(q->cursor, doc->start*2, doc->end*2);
     ts_query_cursor_exec(q->cursor, q->query, root);
     TSQueryMatch match;
     uint32_t index;
@@ -193,23 +196,26 @@ static void highlight_query(VSMarkdown *m, HighlightQuery *q, TSNode root, Docum
             if ((kind == Italic || kind == Bold) && intraword_underscore(doc, start, end)) continue;
             Ink ink = captures[kind].ink;
             // A multiline inline capture can span an excluded block quote prefix.
-            if (kind == Marker) memset(doc->ink + start, 0, (end-start) * sizeof(Ink));
+            if (kind == Marker) {
+                uint32_t low = start < doc->start ? doc->start : start;
+                uint32_t high = end > doc->end ? doc->end : end;
+                if (low < high) memset(doc->ink + (low-doc->start), 0, (high-low) * sizeof(Ink));
+            }
             paint(doc, start, end, ink.color, ink.traits);
         }
     }
 }
 
 void vs_markdown_highlight(VSMarkdown *m, TSNode root, const uint16_t *text, uint32_t parse_length,
-                           uint32_t source_length, VSEmit emit, void *context) {
-    if (!source_length) return;
-    Document doc = {text, parse_length, calloc(parse_length, sizeof(Ink))};
+                           uint32_t low, uint32_t high, VSEmit emit, void *context) {
+    Document doc = {text, parse_length, low, high, calloc(high-low, sizeof(Ink))};
     if (!doc.ink) return;
     highlight_query(m, &m->block, root, &doc);
     // Nested captures overlap. The editor binary-searches disjoint runs by UTF-16 offset.
-    for (uint32_t start = 0; start < source_length;) {
-        Ink ink = doc.ink[start];
+    for (uint32_t start = low; start < high;) {
+        Ink ink = doc.ink[start-low];
         uint32_t end = start + 1;
-        while (end < source_length && doc.ink[end].color == ink.color && doc.ink[end].traits == ink.traits) ++end;
+        while (end < high && doc.ink[end-low].color == ink.color && doc.ink[end-low].traits == ink.traits) ++end;
         if (ink.color || ink.traits) emit(context, start, end, ink.color, ink.traits);
         start = end;
     }

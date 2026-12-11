@@ -136,6 +136,59 @@ final class DocumentTests: XCTestCase {
         return (editor, window)
     }
 
+    @MainActor func testMarkdownKeepsStylesWhileEditingAndRecolorsOffscreenFence() throws {
+        let lines = String(repeating: "let x = 42\n", count: 4_000)
+        let source = "Intro\n# Heading\n```swift\n" + lines + "```\n"
+        let (editor, window) = try showText(source, filename: "fence.md")
+        defer { window.orderOut(nil) }
+        let storage = try XCTUnwrap(editor.text.textStorage)
+        func hasColor(_ color: NSColor, at index: Int) -> Bool {
+            storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor == color
+        }
+        func waitFor(_ condition: @escaping () -> Bool) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 4), .completed)
+        }
+        let headingEnd = (source as NSString).range(of: "Heading").upperBound - 1
+        waitFor { hasColor(Palette.blue, at: headingEnd) }
+        editor.text.insertText("x", replacementRange: NSRange(location: 1, length: 0))
+        for _ in 0..<10 {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.004))
+            XCTAssertTrue(hasColor(Palette.blue, at: headingEnd + 1))
+        }
+        let language = (storage.string as NSString).range(of: "swift")
+        editor.text.insertText("unknown", replacementRange: language)
+        editor.go(3_000)
+        let keyword = editor.text.selectedRange().location
+        waitFor { hasColor(Palette.syntax[2], at: keyword) }
+        editor.text.insertText("swift", replacementRange: NSRange(location: language.location, length: 7))
+        editor.go(3_000)
+        waitFor { hasColor(Palette.syntax[4], at: editor.text.selectedRange().location) }
+    }
+
+    @MainActor func testLineIndexTracksUTF16EditsAndUndo() throws {
+        let (editor, window) = try showText("🍓a\n中\nend\n")
+        defer { window.orderOut(nil) }
+        func checkIndex() {
+            var line = 1
+            for (offset, unit) in editor.text.string.utf16.enumerated() {
+                XCTAssertEqual(editor.lineNumber(at: offset), line)
+                if unit == 10 { line += 1 }
+            }
+            XCTAssertEqual(editor.lineNumber(at: editor.text.string.utf16.count), line)
+        }
+        for (range, replacement) in [(NSRange(location: 4, length: 2), "新\n🍓\n"),
+                                     (NSRange(location: 2, length: 6), ""),
+                                     (NSRange(location: 0, length: 0), "\n前\n")] {
+            editor.text.insertText(replacement, replacementRange: range)
+            checkIndex()
+        }
+        editor.text.undoManager?.undo()
+        checkIndex()
+        editor.text.undoManager?.redo()
+        checkIndex()
+    }
+
     @MainActor func testJSONColorsObjectKeysAndValues() throws {
         let source = #"{"name":"name","items":[{"转义\"🔑":"x:y"},"array",42,true,null]}"#
         let (editor, window) = try showText(source, filename: "sample.json")

@@ -11,7 +11,7 @@ struct VSParser {
     VSMarkdown *markdown;
     TSTree *tree;
     uint16_t *text;
-    uint32_t length, count, capacity;
+    uint32_t length, source_length, count, capacity;
     VSToken *tokens;
 };
 
@@ -104,12 +104,11 @@ void vs_walk_code(TSNode root, VSEmit emit, void *context) {
     }
 }
 
-const VSToken *vs_highlight(VSParser *p, const uint16_t *source, uint32_t length, uint32_t *count) {
-    *count=0;
+void vs_parse(VSParser *p, const uint16_t *source, uint32_t length) {
     // The Markdown block grammar needs a line ending to finish some blocks at EOF.
     uint32_t n = length;
     uint16_t *s = malloc((length + 2) * sizeof(*s));
-    if (!s) return NULL;
+    if (!s) { ts_tree_delete(p->tree); p->tree = NULL; return; }
     if (length) memcpy(s, source, length * sizeof(*s));
     if (p->markdown && length && s[length-1] != '\n') s[n++] = '\n';
     s[n] = 0;
@@ -124,10 +123,17 @@ const VSToken *vs_highlight(VSParser *p, const uint16_t *source, uint32_t length
     TSTree *tree=ts_parser_parse_string_encoding(p->parser,p->tree,(const char *)s,n*2,TSInputEncodingUTF16LE);
     ts_tree_delete(p->tree); p->tree=tree;
     free(p->text); p->text=s;
-    p->length=n; p->count=0;
-    if (!tree) return NULL;
-    TSNode root = ts_tree_root_node(tree);
-    if (p->markdown) vs_markdown_highlight(p->markdown,root,s,n,length,append_token,p);
+    p->length=n;
+    p->source_length=length;
+}
+
+const VSToken *vs_tokens(VSParser *p, uint32_t start, uint32_t end, uint32_t *count) {
+    *count = 0;
+    if (end > p->source_length) end = p->source_length;
+    if (!p->tree || start >= end) return NULL;
+    p->count = 0;
+    TSNode root = ts_tree_root_node(p->tree);
+    if (p->markdown) vs_markdown_highlight(p->markdown,root,p->text,p->length,start,end,append_token,p);
     else vs_walk_code(root,append_token,p);
     *count=p->count;
     return p->tokens;

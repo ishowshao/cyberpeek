@@ -14,6 +14,12 @@ class DocumentTab: NSObject {
     }
 }
 
+private final class TabHolder: NSView {
+    var pinned = false
+    var dirty = false
+    var tabWidth: CGFloat = 0
+}
+
 enum OpenedContent {
     case text(String, DiskText?)
     case image(RasterImage?, ImageFileVersion?)
@@ -158,7 +164,9 @@ extension Workbench {
     private func wire(_ doc: Editor) {
         doc.onChange = { [weak self, weak doc] contentChanged in
             guard let self else { return }
-            self.statusMessage.stringValue = ""; self.updateTabs(); self.updateStatus()
+            self.statusMessage.stringValue = ""
+            if let doc { self.updateTabs(changed: doc) }
+            self.updateStatus()
             if contentChanged, let doc, self.current === doc {
                 if doc.showsSVGPreview { self.imagePreview.showSVG(doc.text.string, name: doc.title) }
                 self.refreshLineChanges()
@@ -223,36 +231,59 @@ extension Workbench {
         pathPasteboard.clearContents()
         if pathPasteboard.setString(path, forType: .string) { statusMessage.stringValue = tr("Relative path copied") }
     }
-    func updateTabs() {
+    private func tabHolder(for doc: DocumentTab) -> TabHolder {
+        let selected = activeDocument === doc
+        let button = ActionButton("  " + doc.title,icon:(doc as? Editor)?.isPatch == true ? "plus.forwardslash.minus" : kindIcon(doc.url.path).0,
+                                  tip:doc.url.path,size:13) { [weak self,weak doc] in
+            guard let self, let doc else { return }
+            self.loadVersion += 1
+            if self.activeDocument !== doc { self.rememberLocation() }
+            if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type), event.clickCount == 2 {
+                doc.pinned = true
+            }
+            self.show(doc, explorerReveal: .center); self.refreshSelectedDocument()
+        }
+        let font = NSFont.systemFont(ofSize:12)
+        button.font = doc.pinned ? font : NSFontManager.shared.convert(font,toHaveTrait:.italicFontMask)
+        button.contentTintColor = selected ? Palette.text : Palette.muted
+        let close = ActionButton(icon:doc.dirty ? "circle.fill" : "xmark",tip:tr("Close %@", doc.title),size:doc.dirty ? 7 : 9) { [weak self,weak doc] in
+            if let doc { self?.close(doc) }
+        }
+        let row = stack([button,close],spacing:9)
+        row.edgeInsets = .init(top:0,left:11,bottom:0,right:10)
+        let holder = TabHolder()
+        holder.pinned = doc.pinned
+        holder.dirty = doc.dirty
+        holder.fill(selected ? Palette.canvas : Palette.chrome); holder.place(row)
+        let w = max(90,ceil(row.fittingSize.width))
+        holder.tabWidth = w
+        holder.width(w); holder.height(35)
+        if selected {
+            let border = NSView(); border.fill(Palette.blue); border.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(border)
+            NSLayoutConstraint.activate([border.topAnchor.constraint(equalTo:holder.topAnchor),border.leadingAnchor.constraint(equalTo:holder.leadingAnchor),
+                border.trailingAnchor.constraint(equalTo:holder.trailingAnchor),border.heightAnchor.constraint(equalToConstant:2)])
+        }
+        return holder
+    }
+    func updateTabs(changed doc: DocumentTab? = nil) {
+        if let doc {
+            guard let index = documents.firstIndex(where: { $0 === doc }),
+                  index < tabs.arrangedSubviews.count,
+                  let old = tabs.arrangedSubviews[index] as? TabHolder,
+                  old.dirty != doc.dirty || old.pinned != doc.pinned else { return }
+            let holder = tabHolder(for: doc)
+            tabs.removeArrangedSubview(old)
+            old.removeFromSuperview()
+            tabs.insertArrangedSubview(holder, at: index)
+            tabs.frame.size.width += holder.tabWidth - old.tabWidth
+            return
+        }
         tabs.arrangedSubviews.forEach { tabs.removeArrangedSubview($0); $0.removeFromSuperview() }
         var width: CGFloat = 0, selectedFrame = NSRect.zero
         for doc in documents {
-            let selected = activeDocument === doc
-            let button = ActionButton("  " + doc.title,icon:(doc as? Editor)?.isPatch == true ? "plus.forwardslash.minus" : kindIcon(doc.url.path).0,
-                                      tip:doc.url.path,size:13) { [weak self,weak doc] in
-                guard let self, let doc else { return }
-                self.loadVersion += 1
-                if self.activeDocument !== doc { self.rememberLocation() }
-                if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type), event.clickCount == 2 {
-                    doc.pinned = true
-                }
-                self.show(doc, explorerReveal: .center); self.refreshSelectedDocument()
-            }
-            let font = NSFont.systemFont(ofSize:12)
-            button.font = doc.pinned ? font : NSFontManager.shared.convert(font,toHaveTrait:.italicFontMask)
-            button.contentTintColor = selected ? Palette.text : Palette.muted
-            let close = ActionButton(icon:doc.dirty ? "circle.fill" : "xmark",tip:tr("Close %@", doc.title),size:doc.dirty ? 7 : 9) { [weak self,weak doc] in
-                if let doc { self?.close(doc) }
-            }
-            let row = stack([button,close],spacing:9)
-            row.edgeInsets = .init(top:0,left:11,bottom:0,right:10)
-            let holder = NSView(); holder.fill(selected ? Palette.canvas : Palette.chrome); holder.place(row)
-            let w = max(90,ceil(row.fittingSize.width))
-            holder.width(w); holder.height(35)
-            if selected {
-                let border = NSView(); border.fill(Palette.blue); border.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(border)
-                NSLayoutConstraint.activate([border.topAnchor.constraint(equalTo:holder.topAnchor),border.leadingAnchor.constraint(equalTo:holder.leadingAnchor),
-                    border.trailingAnchor.constraint(equalTo:holder.trailingAnchor),border.heightAnchor.constraint(equalToConstant:2)])
+            let holder = tabHolder(for: doc)
+            let w = holder.tabWidth
+            if activeDocument === doc {
                 selectedFrame = NSRect(x:width,y:0,width:w,height:35)
             }
             tabs.addArrangedSubview(holder); width += w+1

@@ -35,16 +35,27 @@ struct DiskText {
 final class SyntaxWorker {
     let queue = DispatchQueue(label: "CyberPeek.syntax", qos: .userInitiated)
     private let parser: OpaquePointer?
+    var supportsHighlighting: Bool { parser != nil }
     var isMarkdown: Bool { vs_is_markdown(parser) }
     init(ext: String) { parser = vs_create(ext) }
     deinit { vs_destroy(parser) }
-    func parse(_ source: String, completion: @escaping ([VSToken]) -> Void) {
-        guard parser != nil, source.utf16.count <= 1_500_000 else { completion([]); return }
+    // Only accessed on queue. Scrolling can query another viewport of the same tree.
+    private var parsedRevision: Int?
+    func parse(_ source: String, revision: Int? = nil, range: NSRange? = nil, completion: @escaping ([VSToken]) -> Void) {
+        guard let parser else { completion([]); return }
         queue.async { [self] in
             var count: UInt32 = 0
-            var units = Array(source.utf16)
-            units.append(0)
-            let ptr = units.withUnsafeBufferPointer { vs_highlight(parser, $0.baseAddress, UInt32($0.count-1), &count) }
+            if revision == nil || revision != parsedRevision {
+                guard source.utf16.count <= 1_500_000 else {
+                    DispatchQueue.main.async { completion([]) }
+                    return
+                }
+                let units = Array(source.utf16)
+                units.withUnsafeBufferPointer { vs_parse(parser, $0.baseAddress, UInt32($0.count)) }
+                parsedRevision = revision
+            }
+            let ptr = vs_tokens(parser, UInt32(range?.location ?? 0),
+                                range.map { UInt32(NSMaxRange($0)) } ?? UInt32.max, &count)
             let tokens = ptr.map { Array(UnsafeBufferPointer(start: $0, count: Int(count))) } ?? []
             DispatchQueue.main.async { completion(tokens) }
         }
@@ -230,7 +241,8 @@ final class Editor: DocumentTab, NSTextViewDelegate {
     private var paintedRange: NSRange?
     private var paintQueued = false
     private(set) var revision = 0
-    private var pendingHighlight: DispatchWorkItem?
+    private var tokenRange: NSRange?
+    private var parsing = false
     private var replacing = false
     let isPatch: Bool
 
@@ -268,6 +280,10 @@ final class Editor: DocumentTab, NSTextViewDelegate {
             for event in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
                 NotificationCenter.default.addObserver(self, selector: #selector(edited), name: event, object: undo)
             }
+        }
+        if let storage = text.textStorage {
+            NotificationCenter.default.addObserver(self, selector: #selector(updateLineIndex(_:)),
+                name: NSTextStorage.didProcessEditingNotification, object: storage)
         }
         text.delegate = self
         text.lineActivated = { [weak self] in
@@ -422,6 +438,25 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         for unit in text.string.utf16 { index += 1; if unit == 10 { lineStarts.append(index) } }
         updateGutterWidth()
     }
+    @objc private func updateLineIndex(_ notification: Notification) {
+        guard !replacing, let storage = notification.object as? NSTextStorage,
+              storage.editedMask.contains(.editedCharacters) else { return }
+        let range = storage.editedRange, delta = storage.changeInLength
+        let first = lineNumber(at: range.location)
+        let after = lineNumber(at: NSMaxRange(range) - delta)
+        var inserted = [Int]()
+        let replacement = storage.mutableString.substring(with: range)
+        for (offset, unit) in replacement.utf16.enumerated() where unit == 10 {
+            inserted.append(range.location + offset + 1)
+        }
+        if delta != 0 {
+            for i in after..<lineStarts.count { lineStarts[i] += delta }
+        }
+        if first != after || !inserted.isEmpty {
+            lineStarts.replaceSubrange(first..<after, with: inserted)
+            updateGutterWidth()
+        }
+    }
     func lineNumber(at offset: Int) -> Int {
         var low = 0, high = lineStarts.count
         while low < high {
@@ -476,7 +511,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
     @objc private func edited() {
         guard !replacing else { return }
         dirty = text.string != base?.text; pinned = true
-        indexLines(); highlight(); redraw(); onChange?(true)
+        highlight(); redraw(); onChange?(true)
     }
     func textViewDidChangeSelection(_ notification: Notification) {
         lastChangeJump = nil
@@ -485,37 +520,49 @@ final class Editor: DocumentTab, NSTextViewDelegate {
 
     private func highlight() {
         revision += 1
-        let generation = revision
+        tokenRange = nil
         paintedRange = nil
-        pendingHighlight?.cancel()
-        if isPatch { redraw(); return }
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, generation == self.revision else { return }
-            self.worker.parse(self.text.string) { [weak self] tokens in
-                guard let self, generation == self.revision else { return }
-                self.tokens = tokens
-                self.paintedRange = nil
-                self.redraw()
-            }
-        }
-        pendingHighlight = item
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.09,execute:item)
     }
     func becameVisible() { redraw() }
     private func paintVisibleText() {
         guard let storage = text.textStorage, storage.length > 0, text.window != nil else { return }
         var target = NSRange(location:0,length:storage.length)
-        if storage.length > 32_768, let manager = text.textLayoutManager,
-           let viewport = manager.textViewportLayoutController.viewportRange, let content = manager.textContentManager {
-            let start = content.offset(from:content.documentRange.location,to:viewport.location)
-            let end = content.offset(from:content.documentRange.location,to:viewport.endLocation)
-            let first = lineNumber(at:max(0,start))-1, last = lineNumber(at:min(storage.length,end))-1
+        if storage.length > 32_768 {
+            // TextKit may not have laid out the viewport yet after switching documents.
+            var visible = NSRange(location: min(text.selectedRange().location, storage.length), length: 0)
+            if let manager = text.textLayoutManager, let viewport = manager.textViewportLayoutController.viewportRange,
+               let content = manager.textContentManager {
+                let start = content.offset(from: content.documentRange.location, to: viewport.location)
+                let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+                visible = NSRange(location: start, length: max(0, end-start))
+            }
+            if let paintedRange, NSLocationInRange(visible.location, paintedRange),
+               NSMaxRange(visible) <= NSMaxRange(paintedRange) { return }
+            let first = lineNumber(at: visible.location) - 1
+            let last = lineNumber(at: NSMaxRange(visible)) - 1
             let low = lineStarts[max(0,first-18)], high = last+19 < lineStarts.count ? lineStarts[last+19] : storage.length
-            let visible = NSRange(location:start,length:max(0,end-start))
-            if let paintedRange, NSIntersectionRange(visible,paintedRange) == visible { return }
             target = NSRange(location:low,length:max(0,high-low))
         }
         if target == paintedRange { return }
+        if worker.supportsHighlighting && storage.length <= 1_500_000,
+           tokenRange != target && tokenRange != NSRange(location: 0, length: storage.length) {
+            // Keep TextKit's shifted attributes until tokens match this revision.
+            // A busy worker finishes one request, then redraw picks up the latest edit and viewport.
+            guard !parsing else { return }
+            parsing = true
+            let generation = revision
+            let requested = worker.isMarkdown ? target : NSRange(location: 0, length: storage.length)
+            worker.parse(text.string, revision: generation, range: requested) { [weak self] tokens in
+                guard let self else { return }
+                self.parsing = false
+                if self.revision == generation {
+                    self.tokens = tokens
+                    self.tokenRange = requested
+                }
+                self.redraw()
+            }
+            return
+        }
         paintedRange = target
         storage.beginEditing()
         defer { storage.endEditing() }
@@ -538,6 +585,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
             }
             return
         }
+        guard tokenRange != nil else { return }
         var low = 0, high = tokens.count
         while low < high {
             let mid = (low + high)/2, token = tokens[mid]

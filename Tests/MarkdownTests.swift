@@ -62,6 +62,36 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(replacement.utf8))
     }
 
+    func testViewportTokensMatchFreshHighlightAcrossFenceEdits() throws {
+        let worker = SyntaxWorker(ext: "md")
+        let tail = "> **中文🍓** and `literal`\n\n~~done~~\n"
+        let body = "\nlet value = 42\n"
+        let range = NSRange(location: 12, length: 24)
+        func styles(_ worker: SyntaxWorker, _ source: String, revision: Int, range: NSRange?) -> [Int] {
+            var ink = Array(repeating: 0, count: source.utf16.count)
+            let done = expectation(description: "styled")
+            worker.parse(source, revision: revision, range: range) { tokens in
+                for token in tokens {
+                    for i in Int(token.start)..<Int(token.start + token.length) {
+                        ink[i] = Int(token.color) | (Int(token.traits) << 8)
+                    }
+                }
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 3)
+            return ink
+        }
+        for (revision, fence) in ["```swift", "```json", "# title"].enumerated() {
+            let source = fence + body + "```\n" + tail
+            let full = styles(SyntaxWorker(ext: "md"), source, revision: revision, range: nil)
+            for viewport in [range, NSRange(location: 0, length: 15)] {
+                let visible = styles(worker, source, revision: revision, range: viewport)
+                let offsets = viewport.location..<NSMaxRange(viewport)
+                XCTAssertEqual(visible[offsets], full[offsets])
+            }
+        }
+    }
+
     func testMarkdownFenceLanguagesAndSortedUTF16Runs() throws {
         let worker = SyntaxWorker(ext: "md")
         let source = """

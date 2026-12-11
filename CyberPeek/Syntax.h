@@ -8,5 +8,6 @@ typedef struct { uint32_t start, length; uint8_t color, traits; } VSToken;
 VSParser *vs_create(const char *extension);
 bool vs_is_markdown(const VSParser *parser);
 void vs_destroy(VSParser *parser);
-const VSToken *vs_highlight(VSParser *parser, const uint16_t *text, uint32_t length, uint32_t *count);
+void vs_parse(VSParser *parser, const uint16_t *text, uint32_t length);
+const VSToken *vs_tokens(VSParser *parser, uint32_t start, uint32_t end, uint32_t *count);
 #endif

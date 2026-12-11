@@ -14,4 +14,4 @@ const TSLanguage *tree_sitter_markdown(void);
 VSMarkdown *vs_markdown_new(void);
 void vs_markdown_delete(VSMarkdown *markdown);
 void vs_markdown_highlight(VSMarkdown *markdown, TSNode root, const uint16_t *text, uint32_t parse_length,
-                           uint32_t source_length, VSEmit emit, void *context);
+                           uint32_t start, uint32_t end, VSEmit emit, void *context);

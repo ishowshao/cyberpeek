@@ -186,7 +186,7 @@ static void highlight_query(VSMarkdown *m, HighlightQuery *q, TSNode root, Docum
             TSTree *tree = language ? parse_content(m, doc, node, language) : NULL;
             if (tree) {
                 if (kind == Inline) highlight_query(m, &m->span, ts_tree_root_node(tree), doc);
-                else vs_walk_code(ts_tree_root_node(tree), paint, doc);
+                else vs_walk_code(ts_tree_root_node(tree), doc->start, doc->end, paint, doc);
                 ts_tree_delete(tree);
             } else if (kind == Fence) {
                 paint(doc, start, end, captures[Literal].ink.color, 0);

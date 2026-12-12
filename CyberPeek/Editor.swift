@@ -544,14 +544,16 @@ final class Editor: DocumentTab, NSTextViewDelegate {
             target = NSRange(location:low,length:max(0,high-low))
         }
         if target == paintedRange { return }
+        // Cache all tokens for small code files so scrolling needs no worker round trip.
+        let wholeFile = NSRange(location: 0, length: storage.length)
+        let requested = !worker.isMarkdown && storage.length <= 65_536 ? wholeFile : target
         if worker.supportsHighlighting && storage.length <= 1_500_000,
-           tokenRange != target && tokenRange != NSRange(location: 0, length: storage.length) {
+           tokenRange != requested && tokenRange != wholeFile {
             // Keep TextKit's shifted attributes until tokens match this revision.
             // A busy worker finishes one request, then redraw picks up the latest edit and viewport.
             guard !parsing else { return }
             parsing = true
             let generation = revision
-            let requested = worker.isMarkdown ? target : NSRange(location: 0, length: storage.length)
             worker.parse(text.string, revision: generation, range: requested) { [weak self] tokens in
                 guard let self else { return }
                 self.parsing = false

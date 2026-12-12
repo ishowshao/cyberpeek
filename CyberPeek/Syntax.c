@@ -85,23 +85,30 @@ static void append_token(void *context, uint32_t start, uint32_t end, uint8_t co
     p->tokens[p->count++] = (VSToken){start, end-start, color, traits};
 }
 
-void vs_walk_code(TSNode root, VSEmit emit, void *context) {
+void vs_walk_code(TSNode root, uint32_t start, uint32_t end, VSEmit emit, void *context) {
     const TSLanguage *lang = ts_node_language(root);
     TSFieldId json_key = lang == tree_sitter_json() ? ts_language_field_id_for_name(lang, "key", 3) : 0;
     TSTreeCursor cursor = ts_tree_cursor_new(root);
     for (;;) {
         TSNode node = ts_tree_cursor_current_node(&cursor);
+        uint32_t low = ts_node_start_byte(node) / 2;
+        if (low >= end) break;
         int color = json_key && ts_tree_cursor_current_field_id(&cursor) == json_key ? 7 : token_color(node);
         if (color) {
-            emit(context, ts_node_start_byte(node)/2, ts_node_end_byte(node)/2, color, 0);
+            uint32_t high = ts_node_end_byte(node) / 2;
+            if (low < start) low = start;
+            if (high > end) high = end;
+            if (low < high) emit(context, low, high, color, 0);
+        } else if (low < start) {
+            // Descend through enclosing nodes so multiline tokens retain their context.
+            if (ts_tree_cursor_goto_first_child_for_byte(&cursor, start * 2) >= 0) continue;
         } else if (ts_tree_cursor_goto_first_child(&cursor)) continue;
         while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
-            if (!ts_tree_cursor_goto_parent(&cursor)) {
-                ts_tree_cursor_delete(&cursor);
-                return;
-            }
+            if (!ts_tree_cursor_goto_parent(&cursor)) goto done;
         }
     }
+done:
+    ts_tree_cursor_delete(&cursor);
 }
 
 void vs_parse(VSParser *p, const uint16_t *source, uint32_t length) {
@@ -134,7 +141,7 @@ const VSToken *vs_tokens(VSParser *p, uint32_t start, uint32_t end, uint32_t *co
     p->count = 0;
     TSNode root = ts_tree_root_node(p->tree);
     if (p->markdown) vs_markdown_highlight(p->markdown,root,p->text,p->length,start,end,append_token,p);
-    else vs_walk_code(root,append_token,p);
+    else vs_walk_code(root, start, end, append_token, p);
     *count=p->count;
     return p->tokens;
 }

@@ -189,6 +189,62 @@ final class DocumentTests: XCTestCase {
         checkIndex()
     }
 
+    func testCodeViewportMatchesFullTokensAcrossEdits() throws {
+        let fixtures = [
+            ("swift", "/* 🍓\ncomment\n*/\nlet value = 42"),
+            ("ts", "const name = `first\nsecond`;\nfunction f() { return 42 }"),
+            ("tsx", "const node = <span title=\"test\">hello</span>"),
+            ("js", "/* comment */ const n = 42"),
+            ("json", "{\"🍓name\": \"string\", \"count\": 42}"),
+            ("py", "s = \"\"\"first\nsecond\"\"\"\nprint(42)"),
+            ("c", "/* first\nsecond */ int n = 42;"),
+            ("sh", "echo \"first\nsecond\" # comment")
+        ]
+        for (ext, body) in fixtures {
+            let parser = try XCTUnwrap(vs_create(ext))
+            defer { vs_destroy(parser) }
+            for prefix in ["", "\n\n"] {
+                let units = Array((prefix + body).utf16)
+                units.withUnsafeBufferPointer { vs_parse(parser, $0.baseAddress, UInt32($0.count)) }
+                func colors(_ range: Range<Int>) -> [UInt8] {
+                    var count: UInt32 = 0
+                    let ptr = vs_tokens(parser, UInt32(range.lowerBound), UInt32(range.upperBound), &count)
+                    var ink = Array(repeating: UInt8(0), count: units.count)
+                    for token in UnsafeBufferPointer(start: ptr, count: Int(count)) {
+                        let offsets = Int(token.start)..<Int(token.start + token.length)
+                        XCTAssertTrue(range.contains(offsets.lowerBound) && offsets.upperBound <= range.upperBound, ext)
+                        for i in offsets { ink[i] = token.color }
+                    }
+                    return ink
+                }
+                let full = colors(units.indices)
+                XCTAssertTrue(full.contains { $0 != 0 }, ext)
+                for start in units.indices {
+                    let range = start..<min(start + 7, units.count)
+                    XCTAssertEqual(colors(range)[range], full[range], "\(ext) at \(start)")
+                }
+            }
+        }
+    }
+
+    @MainActor func testCodeViewportFollowsRapidJumpsAndCommentEdits() throws {
+        let body = String(repeating: "const value = 42;\n", count: 8_000)
+        let (editor, window) = try showText("/*\n" + body + "*/\n", filename: "large.ts")
+        defer { window.orderOut(nil) }
+        let storage = try XCTUnwrap(editor.text.textStorage)
+        func jumpAndCheck(_ color: NSColor) {
+            for line in [500, 7_900, 120, 4_000, 7_000] { editor.go(line) }
+            let offset = editor.text.selectedRange().location
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                storage.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor == color
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        }
+        jumpAndCheck(Palette.syntax[1])
+        editor.text.insertText("//", replacementRange: NSRange(location: 0, length: 2))
+        jumpAndCheck(Palette.syntax[4])
+    }
+
     @MainActor func testJSONColorsObjectKeysAndValues() throws {
         let source = #"{"name":"name","items":[{"转义\"🔑":"x:y"},"array",42,true,null]}"#
         let (editor, window) = try showText(source, filename: "sample.json")

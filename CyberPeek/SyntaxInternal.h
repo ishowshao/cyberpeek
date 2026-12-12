@@ -7,7 +7,7 @@
 
 typedef void (*VSEmit)(void *context, uint32_t start, uint32_t end, uint8_t color, uint8_t traits);
 const TSLanguage *vs_code_language(const char *name);
-void vs_walk_code(TSNode root, VSEmit emit, void *context);
+void vs_walk_code(TSNode root, uint32_t start, uint32_t end, VSEmit emit, void *context);
 
 typedef struct VSMarkdown VSMarkdown;
 const TSLanguage *tree_sitter_markdown(void);

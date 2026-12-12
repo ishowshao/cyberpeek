@@ -15,8 +15,8 @@ targets:
       path: CyberPeek/Info.plist
       properties:
         CFBundleIconFile: CyberPeek.icns
-        CFBundleShortVersionString: "0.1.18"
-        CFBundleVersion: "19"
+        CFBundleShortVersionString: "0.1.19"
+        CFBundleVersion: "20"
         CFBundleDocumentTypes:
           - CFBundleTypeName: Source files and folders
             CFBundleTypeRole: Editor

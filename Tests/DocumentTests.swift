@@ -293,6 +293,32 @@ final class DocumentTests: XCTestCase {
         XCTAssertNotEqual(layout.textLayoutFragment(for: middle)?.state, .layoutAvailable)
     }
 
+    @MainActor func testPartiallyScrolledLineStaysBelowBreadcrumbs() throws {
+        let (editor, window) = try showText(String(repeating: "sample\n", count: 100))
+        defer { window.orderOut(nil) }
+        let host = NSView(frame: editor.view.bounds)
+        window.contentView = host
+        host.place(editor.view, inset: 32)
+        host.layoutSubtreeIfNeeded()
+        let gutter = NSRect(x: editor.view.frame.minX, y: editor.view.frame.maxY,
+                            width: editor.scroll.frame.minX, height: 28)
+        func snapshot() throws -> Data {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            let area = NSRect(x: gutter.minX * scale, y: (host.bounds.height - gutter.maxY) * scale,
+                              width: gutter.width * scale, height: gutter.height * scale)
+            let image = try XCTUnwrap(bitmap.cgImage?.cropping(to: area))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+        let before = try snapshot()
+        let clip = editor.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: editor.text.textContainerOrigin.y + 12))
+        editor.text.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        XCTAssertGreaterThan(clip.bounds.minY, editor.text.textContainerOrigin.y)
+        XCTAssertEqual(try snapshot(), before)
+    }
+
     @MainActor func testOffscreenLinesDoNotChangeFirstLineNumber() throws {
         func firstLineNumber(lineCount: Int) throws -> Data {
             let folder = try makeTestWorkspace()

@@ -253,6 +253,7 @@ final class Editor: DocumentTab, NSTextViewDelegate {
         worker = SyntaxWorker(ext: patch ? "" : url.pathExtension.lowercased())
         super.init(url: url, identity: identity, title: title)
         view.fill(Palette.canvas); lineBackground.owner = self
+        lineBackground.clipsToBounds = true
         text.isRichText = false; text.allowsUndo = disk != nil; text.isEditable = disk != nil
         text.isAutomaticQuoteSubstitutionEnabled = false; text.isAutomaticDashSubstitutionEnabled = false
         text.isAutomaticTextReplacementEnabled = false; text.isAutomaticSpellingCorrectionEnabled = false

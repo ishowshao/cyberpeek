@@ -358,6 +358,38 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(after.flatMap { $0.items(in: nil) }.map(\.name), changes.map(\.path))
     }
 
+    @MainActor func testExplorerDisclosureFollowsFolderDepth() throws {
+        let root = try makeTestWorkspace()
+        let nested = root.appendingPathComponent("App/Models", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let file = nested.appendingPathComponent("sample.swift")
+        try Data().write(to: file)
+        let side = Sidebar()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = side.view
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        side.reset(root)
+        let outline = try XCTUnwrap(descendants(NSOutlineView.self, of: side.view).first)
+        side.reveal(file)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        XCTAssertEqual(outline.numberOfRows, 4)
+        for row in 1...2 {
+            let marker = outline.frameOfOutlineCell(atRow: row)
+            let parent = outline.frameOfOutlineCell(atRow: row - 1)
+            let cell = outline.frameOfCell(atColumn: 0, row: row)
+            XCTAssertLessThanOrEqual(marker.maxX, cell.minX)
+            XCTAssertEqual(marker.minX - parent.minX, outline.indentationPerLevel, accuracy: 0.5)
+        }
+        let marker = outline.frameOfOutlineCell(atRow: 2)
+        let center = NSPoint(x: marker.midX, y: marker.midY)
+        let button = try XCTUnwrap(outline.hitTest(outline.convert(center, to: outline.superview)) as? NSButton)
+        button.performClick(nil)
+        XCTAssertEqual(outline.numberOfRows, 3)
+    }
+
     @MainActor func testCollapseFoldersClearsNestedExpansionAndSurvivesRefresh() throws {
         let root = try makeTestWorkspace()
         for path in ["App/Models", "Tests/Unit", "Tests/Unopened/Deep"] {

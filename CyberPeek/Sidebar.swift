@@ -292,7 +292,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         configureTable(outline); outline.outlineTableColumn = outline.tableColumns.first
         outline.autoresizesOutlineColumn = false
         outline.autoresizingMask = [.width]
-        outline.indentationPerLevel = 11; outline.indentationMarkerFollowsCell = false
+        outline.indentationPerLevel = 11
         outline.dataSource = self; outline.delegate = self
         outline.target = self; outline.action = #selector(click); outline.doubleAction = #selector(doubleClick)
         let scroller = resultScroll(outline)
@@ -321,6 +321,7 @@ final class Sidebar: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     func switchTo(_ next: Section) {
         if section == .git && next == .git { return }
         remember()
+        outline.indentationMarkerFollowsCell = next == .files
         section = next; roots = []; header.stringValue = tr(section.rawValue)
         count.toolTip = nil
         searchBox.isHidden = section != .search

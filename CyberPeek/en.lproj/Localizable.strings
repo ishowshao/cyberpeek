@@ -17,6 +17,10 @@
 "Choose a regular image file." = "Choose a regular image file.";
 "Choose a regular text file no larger than 32 MiB." = "Choose a regular text file no larger than 32 MiB.";
 "Clear Search Scope" = "Clear Search Scope";
+"Close" = "Close";
+"Close Others" = "Close Others";
+"Close Tabs to the Right" = "Close Tabs to the Right";
+"Close All" = "Close All";
 "Close %@" = "Close %@";
 "Close Tab" = "Close Tab";
 "Close Window" = "Close Window";

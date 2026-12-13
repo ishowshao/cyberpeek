@@ -252,6 +252,8 @@ extension Workbench {
         let row = stack([button,close],spacing:9)
         row.edgeInsets = .init(top:0,left:11,bottom:0,right:10)
         let holder = TabHolder()
+        let menu = tabMenu(for: doc)
+        for view in [holder, row, button, close] as [NSView] { view.menu = menu }
         holder.pinned = doc.pinned
         holder.dirty = doc.dirty
         holder.fill(selected ? Palette.canvas : Palette.chrome); holder.place(row)
@@ -260,6 +262,7 @@ extension Workbench {
         holder.width(w); holder.height(35)
         if selected {
             let border = NSView(); border.fill(Palette.blue); border.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(border)
+            border.menu = menu
             NSLayoutConstraint.activate([border.topAnchor.constraint(equalTo:holder.topAnchor),border.leadingAnchor.constraint(equalTo:holder.leadingAnchor),
                 border.trailingAnchor.constraint(equalTo:holder.trailingAnchor),border.heightAnchor.constraint(equalToConstant:2)])
         }
@@ -307,20 +310,60 @@ extension Workbench {
         let codec = encoding == .utf16LittleEndian ? "UTF-16 LE" : encoding == .utf16BigEndian ? "UTF-16 BE" : "UTF-8"
         format.stringValue = (doc.base == nil ? tr("Read-only") : "\(codec)     \(doc.base?.crlf == true ? "CRLF" : "LF")") + "     " + (doc.isPatch ? "Diff" : doc.url.pathExtension.uppercased())
     }
-    func close(_ doc: DocumentTab) {
-        guard confirmClosing(doc) else { return }
+    private enum TabAction: Int { case close, others, right, all }
+
+    private func tabMenu(for doc: DocumentTab) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ action: TabAction, _ title: String, enabled: Bool = true) {
+            let item = menu.addItem(withTitle: title, action: #selector(handleTabMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = doc
+            item.tag = action.rawValue
+            item.isEnabled = enabled
+        }
+        add(.close, tr("Close"))
+        add(.others, tr("Close Others"), enabled: documents.count > 1)
+        add(.right, tr("Close Tabs to the Right"), enabled: documents.last !== doc)
+        add(.all, tr("Close All"))
+        return menu
+    }
+
+    @objc private func handleTabMenu(_ item: NSMenuItem) {
+        guard let doc = item.representedObject as? DocumentTab,
+              let action = TabAction(rawValue: item.tag) else { return }
+        close(doc, action: action)
+    }
+
+    func close(_ doc: DocumentTab) { close(doc, action: .close) }
+
+    private func close(_ doc: DocumentTab, action: TabAction) {
+        guard let index = documents.firstIndex(of: doc) else { return }
+        let closing: [DocumentTab]
+        switch action {
+        case .close: closing = [doc]
+        case .others: closing = documents.filter { $0 !== doc }
+        case .right: closing = Array(documents.dropFirst(index + 1))
+        case .all: closing = documents
+        }
+        // Confirm the entire batch before removing any tabs.
+        guard !closing.isEmpty, closing.allSatisfy(confirmClosing) else { return }
         loadVersion += 1
-        removeTab(doc)
+        removeTabs(closing)
     }
     private func forgetTarget(_ id: String) {
         targets.removeValue(forKey: id)
         restoringSession?.tabs.removeAll { DocumentRequest($0.target).id == id }
     }
-    private func removeTab(_ doc: DocumentTab) {
-        guard let index = documents.firstIndex(where:{ $0 === doc }) else { return }
-        documents.remove(at:index); forgetTarget(doc.identity)
-        if activeDocument === doc { show(documents.isEmpty ? nil : documents[min(index,documents.count-1)]) }
-        else { updateTabs() }
+    private func removeTabs(_ closing: [DocumentTab]) {
+        guard !closing.isEmpty else { return }
+        let removed = Set(closing)
+        let next = documents.drop(while: { $0 !== activeDocument }).first { !removed.contains($0) }
+        documents.removeAll { removed.contains($0) }
+        for doc in closing { forgetTarget(doc.identity) }
+        if let activeDocument, removed.contains(activeDocument) {
+            show(next ?? documents.last)
+        } else { updateTabs() }
     }
     func trashFile(_ url: URL) {
         // Resolve the parent only. Trashing a symlink must move the link itself.
@@ -348,7 +391,7 @@ extension Workbench {
             if cancelOpen { loadVersion += 1 }
             back = remainingBack
             forward = remainingForward
-            tabs.forEach(removeTab)
+            removeTabs(tabs)
             statusMessage.stringValue = tr("Moved “%@” to the Trash", file.lastPathComponent)
             refresh(changedPaths: [file.path])
         } catch {

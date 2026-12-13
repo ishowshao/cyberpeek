@@ -2,6 +2,87 @@ import XCTest
 @testable import CyberPeek
 
 final class DocumentTests: XCTestCase {
+    @MainActor private func tabMenu(_ bench: Workbench, at index: Int, openMenu: Bool = false) throws -> NSMenu {
+        bench.window.contentView?.layoutSubtreeIfNeeded()
+        let tab = bench.tabs.arrangedSubviews[index]
+        let point = tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: nil)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: bench.window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let hit = try XCTUnwrap(tab.hitTest(bench.tabs.convert(point, from: nil)))
+        let menu = try XCTUnwrap(hit.menu(for: event))
+        if openMenu {
+            let shown = expectation(forNotification: NSMenu.didBeginTrackingNotification, object: menu)
+            let timer = Timer(timeInterval: 0.3, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
+            defer { timer.invalidate() }
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            bench.window.sendEvent(event)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 1), .completed)
+        }
+        return menu
+    }
+
+    @MainActor private func openTabs(_ names: [String], in bench: Workbench) async throws {
+        let root = try makeTestWorkspace()
+        bench.openFolder(root, remember: false)
+        bench.window.orderFront(nil)
+        for name in names {
+            let url = root.appendingPathComponent(name + ".txt")
+            try name.write(to: url, atomically: true, encoding: .utf8)
+            let opened = expectation(description: name)
+            bench.open(.file(url), pin: name != names.last) { opened.fulfill() }
+            await fulfillment(of: [opened], timeout: 5)
+        }
+    }
+
+    @MainActor func testTabContextMenu() async throws {
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        try await openTabs(["a", "b", "c", "d", "e"], in: bench)
+        let docs = bench.documents
+        XCTAssertEqual(docs.count, 5)
+        let menu = try tabMenu(bench, at: 1, openMenu: true)
+        XCTAssertEqual(menu.items.map(\.title), ["Close", "Close Others", "Close Tabs to the Right", "Close All"].map { tr($0) })
+        XCTAssertFalse(try tabMenu(bench, at: 4).items[2].isEnabled)
+        XCTAssertTrue(bench.activeDocument === docs[4])
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(bench.documents, [docs[0], docs[2], docs[3], docs[4]])
+        XCTAssertTrue(bench.activeDocument === docs[4])
+        try tabMenu(bench, at: 2).performActionForItem(at: 2)
+        XCTAssertEqual(bench.documents, [docs[0], docs[2], docs[3]])
+        XCTAssertTrue(bench.activeDocument === docs[3])
+        try tabMenu(bench, at: 1).performActionForItem(at: 1)
+        XCTAssertEqual(bench.documents, [docs[2]])
+        XCTAssertTrue(bench.activeDocument === docs[2])
+        let last = try tabMenu(bench, at: 0)
+        XCTAssertEqual(last.items.map(\.isEnabled), [true, false, false, true])
+        last.performActionForItem(at: 3)
+        XCTAssertTrue(bench.documents.isEmpty && bench.targets.isEmpty)
+        XCTAssertNil(bench.activeDocument)
+        XCTAssertTrue(bench.window.isVisible)
+    }
+
+    @MainActor func testTabMenuProtectsEdits() async throws {
+        let bench = Workbench()
+        defer { bench.cancelWorkspaceJobs(); bench.window.orderOut(nil) }
+        try await openTabs(["clean", "dirty"], in: bench)
+        let editor = try XCTUnwrap(bench.current)
+        editor.text.insertText("!", replacementRange: NSRange(location: 5, length: 0))
+        XCTAssertTrue(editor.dirty)
+        for response in [NSApplication.ModalResponse.alertSecondButtonReturn, .alertFirstButtonReturn] {
+            let menu = try tabMenu(bench, at: 0)
+            RunLoop.main.perform(inModes: [.modalPanel]) { NSApp.stopModal(withCode: response) }
+            menu.performActionForItem(at: 3)
+            if response == .alertSecondButtonReturn {
+                XCTAssertEqual(bench.documents.count, 2)
+                XCTAssertTrue(bench.current === editor && editor.dirty)
+                XCTAssertEqual(editor.text.string, "dirty!")
+            }
+        }
+        XCTAssertTrue(bench.documents.isEmpty)
+        XCTAssertEqual(try String(contentsOf: editor.url, encoding: .utf8), "dirty!")
+    }
+
     @MainActor func testDraggingSelectionAtHorizontalEdges() async throws {
         let folder = try makeTestWorkspace()
         let file = folder.appendingPathComponent("long.txt")
